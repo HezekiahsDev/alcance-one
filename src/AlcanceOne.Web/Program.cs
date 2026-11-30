@@ -1,39 +1,155 @@
+using System.Security.Claims;
+using System.Text;
+using AlcanceOne.Application.Authorization;
+using AlcanceOne.Application.Identity;
+using AlcanceOne.Application.MultiTenancy;
+using AlcanceOne.Infrastructure.Authorization;
+using AlcanceOne.Infrastructure.Identity;
+using AlcanceOne.Infrastructure.MultiTenancy;
+using AlcanceOne.Infrastructure.Persistence;
+using AlcanceOne.Web.Authorization;
+using AlcanceOne.Web.Endpoints;
+using AlcanceOne.Web.Middleware;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
+var connectionString = builder.Configuration.GetConnectionString("Default")
+    ?? throw new InvalidOperationException("ConnectionStrings:Default is not configured.");
+
+var jwtKey = builder.Configuration["Jwt:Key"]
+    ?? throw new InvalidOperationException("Jwt:Key is not configured.");
+
+if (jwtKey.Length < 32 && !builder.Environment.IsDevelopment())
+{
+    throw new InvalidOperationException("Jwt:Key must be at least 32 characters outside Development.");
+}
+
+builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+
+builder.Services
+    .AddIdentity<ApplicationUser, ApplicationRole>(options =>
+    {
+        options.User.RequireUniqueEmail = true;
+        options.Password.RequiredLength = 8;
+        options.Password.RequireDigit = true;
+        options.Password.RequireNonAlphanumeric = true;
+        options.Password.RequireUppercase = true;
+        options.Password.RequireLowercase = true;
+    })
+    .AddEntityFrameworkStores<AppDbContext>()
+    .AddDefaultTokenProviders();
+
+builder.Services
+    .AddAuthentication(options =>
+    {
+        options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
+        options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+        options.DefaultScheme = JwtBearerDefaults.AuthenticationScheme;
+    })
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = builder.Configuration["Jwt:Issuer"] ?? "AlcanceOne",
+            ValidateAudience = true,
+            ValidAudience = builder.Configuration["Jwt:Audience"] ?? "AlcanceOne.Client",
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromMinutes(1),
+            NameClaimType = "name",
+            RoleClaimType = ClaimTypes.Role
+        };
+    });
+
+builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
+builder.Services.AddMemoryCache();
+
+builder.Services.AddScoped<ITenantContext, TenantContext>();
+builder.Services.AddScoped<ITenantResolver, TenantResolver>();
+builder.Services.AddScoped<IPermissionService, PermissionService>();
+builder.Services.AddScoped<IAccessTokenService, JwtTokenService>();
+builder.Services.AddScoped<IRefreshTokenService, RefreshTokenService>();
+builder.Services.AddScoped<IAuditService, AuditService>();
+builder.Services.AddScoped<PermissionSeeder>();
+builder.Services.AddScoped<IdentitySeeder>();
+builder.Services.AddSingleton<DatabaseInitializer>();
+
+builder.Services.AddScoped<IAuthorizationHandler, TenantScopeHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, VendorScopeHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, PermissionHandler>();
+
+builder.Services
+    .AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build())
+    .AddPolicy(AuthorizationPolicies.TenantAccess, policy =>
+        policy.Requirements.Add(new TenantScopeRequirement()))
+    .AddPolicy(AuthorizationPolicies.VendorAccess, policy =>
+        policy.Requirements.Add(new VendorScopeRequirement()))
+    .AddPolicy(AuthorizationPolicies.CanManageUsers, policy =>
+    {
+        policy.Requirements.Add(new TenantScopeRequirement());
+        policy.Requirements.Add(new PermissionRequirement(PermissionConstants.UsersManage));
+    })
+    .AddPolicy(AuthorizationPolicies.CanManageTenantSettings, policy =>
+    {
+        policy.Requirements.Add(new TenantScopeRequirement());
+        policy.Requirements.Add(new PermissionRequirement(PermissionConstants.TenantSettingsManage));
+    })
+    .AddPolicy(AuthorizationPolicies.CanReadAnalytics, policy =>
+    {
+        policy.Requirements.Add(new TenantScopeRequirement());
+        policy.Requirements.Add(new PermissionRequirement(PermissionConstants.AnalyticsRead));
+    })
+    .AddPolicy(AuthorizationPolicies.CanExportAnalytics, policy =>
+    {
+        policy.Requirements.Add(new TenantScopeRequirement());
+        policy.Requirements.Add(new PermissionRequirement(PermissionConstants.AnalyticsExport));
+    })
+    .AddPolicy(AuthorizationPolicies.CanManagePlatformTenants, policy =>
+    {
+        policy.Requirements.Add(new VendorScopeRequirement());
+        policy.Requirements.Add(new PermissionRequirement(PermissionConstants.PlatformTenantsManage));
+    })
+    .AddPolicy(AuthorizationPolicies.CanReadPlatformAnalytics, policy =>
+    {
+        policy.Requirements.Add(new VendorScopeRequirement());
+        policy.Requirements.Add(new PermissionRequirement(PermissionConstants.PlatformAnalyticsRead));
+    });
+
 builder.Services.AddOpenApi();
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
 }
 
-var summaries = new[]
-{
-    "Freezing", "Bracing", "Chilly", "Cool", "Mild", "Warm", "Balmy", "Hot", "Sweltering", "Scorching"
-};
+app.UseAuthentication();
+app.UseMiddleware<TenantResolutionMiddleware>();
+app.UseAuthorization();
 
-app.MapGet("/weatherforecast", () =>
+app.MapHealthEndpoints();
+app.MapAuthEndpoints();
+app.MapTenantEndpoints();
+app.MapVendorEndpoints();
+
+using (var scope = app.Services.CreateScope())
 {
-    var forecast =  Enumerable.Range(1, 5).Select(index =>
-        new WeatherForecast
-        (
-            DateOnly.FromDateTime(DateTime.Now.AddDays(index)),
-            Random.Shared.Next(-20, 55),
-            summaries[Random.Shared.Next(summaries.Length)]
-        ))
-        .ToArray();
-    return forecast;
-})
-.WithName("GetWeatherForecast");
+    await scope.ServiceProvider.GetRequiredService<DatabaseInitializer>().InitializeAsync();
+}
 
 app.Run();
 
-record WeatherForecast(DateOnly Date, int TemperatureC, string? Summary)
+public partial class Program
 {
-    public int TemperatureF => 32 + (int)(TemperatureC / 0.5556);
 }

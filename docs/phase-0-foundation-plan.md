@@ -430,10 +430,12 @@ Phase 0 is complete when:
 - cross-tenant data access is blocked by tests
 - all build, test, Angular, and Docker Compose checks pass
 
-## Open decisions before implementation
+## Resolved implementation decisions
 
-1. Should JWT refresh tokens be implemented now or in the next phase?
-2. Should permissions be loaded into JWT claims for speed, or resolved from DB on each request with caching?
-3. Should configurable custom tenant roles be fully exposed in Phase 0, or only seeded base roles?
-4. Should integration tests use the Docker database directly now, or move to Testcontainers immediately?
-5. Should the demo tenant seed be enabled by default in Development or only with an explicit flag?
+These decisions were confirmed before implementation and recorded in [ADR 0003](decisions/0003-phase-0-foundation-decisions.md).
+
+1. Refresh tokens are implemented now with rotation, hashing, expiry, revocation, and reuse detection.
+2. Permissions are resolved server-side from the database with short-lived caching. JWT claims identify the user and scope; they are not the permission source of truth.
+3. Custom tenant roles are supported by the schema, but only seeded base roles are exposed in Phase 0.
+4. Integration tests use the Docker PostgreSQL database directly.
+5. Demo seed data is opt-in through an explicit configuration flag.

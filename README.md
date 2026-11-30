@@ -472,6 +472,7 @@ Phase 0 will focus on turning the scaffold into a working foundation:
 - [Phase 0 foundation implementation plan](docs/phase-0-foundation-plan.md)
 - [ADR 0001 — Repository strategy](docs/decisions/0001-repo-strategy.md)
 - [ADR 0002 — Tenant and vendor boundaries](docs/decisions/0002-tenant-vendor-boundaries.md)
+- [ADR 0003 — Phase 0 foundation decisions](docs/decisions/0003-phase-0-foundation-decisions.md)
 - [CI workflow](.github/workflows/ci.yml)
 - [Environment example](.env.example)
 

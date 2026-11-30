@@ -1,0 +1,313 @@
+using AlcanceOne.Application.Authorization;
+using AlcanceOne.Domain.Common;
+using AlcanceOne.Domain.Identity;
+using AlcanceOne.Domain.MultiTenancy;
+using AlcanceOne.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace AlcanceOne.Infrastructure.Identity;
+
+public sealed class IdentitySeeder
+{
+    private const string VendorRoleName = "PlatformSuperAdmin";
+    private const string TenantOwnerKey = "TenantOwner";
+    private const string StoreManagerKey = "StoreManager";
+    private const string CashierKey = "Cashier";
+
+    private readonly AppDbContext _dbContext;
+    private readonly RoleManager<ApplicationRole> _roleManager;
+    private readonly UserManager<ApplicationUser> _userManager;
+    private readonly IConfiguration _configuration;
+    private readonly ILogger<IdentitySeeder> _logger;
+
+    public IdentitySeeder(
+        AppDbContext dbContext,
+        RoleManager<ApplicationRole> roleManager,
+        UserManager<ApplicationUser> userManager,
+        IConfiguration configuration,
+        ILogger<IdentitySeeder> logger)
+    {
+        _dbContext = dbContext;
+        _roleManager = roleManager;
+        _userManager = userManager;
+        _configuration = configuration;
+        _logger = logger;
+    }
+
+    public async Task SeedAsync(CancellationToken cancellationToken = default)
+    {
+        await EnsureVendorRoleAsync(cancellationToken);
+
+        if (!_configuration.GetValue<bool>("Seed:DemoData"))
+        {
+            return;
+        }
+
+        await SeedDemoDataAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyDictionary<string, ApplicationRole>> EnsureTenantRolesAsync(
+        Guid tenantId,
+        string? namePrefix = null,
+        CancellationToken cancellationToken = default)
+    {
+        var prefix = string.IsNullOrWhiteSpace(namePrefix)
+            ? tenantId.ToString("N")
+            : namePrefix.Trim();
+
+        var owner = await EnsureRoleAsync(
+            $"{prefix}.tenant-owner",
+            TenantOwnerKey,
+            UserScope.Tenant,
+            tenantId,
+            PermissionConstants.TenantOwnerPermissions,
+            cancellationToken);
+
+        var manager = await EnsureRoleAsync(
+            $"{prefix}.store-manager",
+            StoreManagerKey,
+            UserScope.Tenant,
+            tenantId,
+            PermissionConstants.StoreManagerPermissions,
+            cancellationToken);
+
+        var cashier = await EnsureRoleAsync(
+            $"{prefix}.cashier",
+            CashierKey,
+            UserScope.Tenant,
+            tenantId,
+            PermissionConstants.CashierPermissions,
+            cancellationToken);
+
+        return new Dictionary<string, ApplicationRole>
+        {
+            [TenantOwnerKey] = owner,
+            [StoreManagerKey] = manager,
+            [CashierKey] = cashier
+        };
+    }
+
+    private async Task EnsureVendorRoleAsync(CancellationToken cancellationToken)
+    {
+        await EnsureRoleAsync(
+            VendorRoleName,
+            VendorRoleName,
+            UserScope.Vendor,
+            null,
+            PermissionConstants.VendorPermissions,
+            cancellationToken);
+    }
+
+    private async Task<ApplicationRole> EnsureRoleAsync(
+        string roleName,
+        string displayName,
+        UserScope scope,
+        Guid? tenantId,
+        IReadOnlyCollection<string> permissionKeys,
+        CancellationToken cancellationToken)
+    {
+        var role = await _roleManager.FindByNameAsync(roleName);
+
+        if (role is null)
+        {
+            role = new ApplicationRole
+            {
+                Id = Guid.NewGuid(),
+                Name = roleName,
+                DisplayName = displayName,
+                Description = $"Seeded {displayName} role.",
+                Scope = scope,
+                TenantId = tenantId
+            };
+
+            var createResult = await _roleManager.CreateAsync(role);
+
+            if (!createResult.Succeeded)
+            {
+                throw new InvalidOperationException(
+                    $"Could not create role '{roleName}': {string.Join("; ", createResult.Errors.Select(error => error.Description))}");
+            }
+        }
+        else
+        {
+            role.DisplayName = displayName;
+            role.Scope = scope;
+            role.TenantId = tenantId;
+            await _roleManager.UpdateAsync(role);
+        }
+
+        var permissionScope = scope == UserScope.Vendor
+            ? PermissionScope.Vendor
+            : PermissionScope.Tenant;
+
+        await AssignPermissionsAsync(role, permissionKeys, permissionScope, tenantId, cancellationToken);
+
+        return role;
+    }
+
+    private async Task AssignPermissionsAsync(
+        ApplicationRole role,
+        IReadOnlyCollection<string> permissionKeys,
+        PermissionScope scope,
+        Guid? tenantId,
+        CancellationToken cancellationToken)
+    {
+        var permissionIds = await _dbContext.Permissions
+            .Where(permission => permissionKeys.Contains(permission.Key))
+            .Select(permission => permission.Id)
+            .ToListAsync(cancellationToken);
+
+        var existingPermissionIds = await _dbContext.RolePermissions
+            .IgnoreQueryFilters()
+            .Where(mapping => mapping.RoleId == role.Id)
+            .Select(mapping => mapping.PermissionId)
+            .ToListAsync(cancellationToken);
+
+        var added = false;
+
+        foreach (var permissionId in permissionIds.Where(id => !existingPermissionIds.Contains(id)))
+        {
+            _dbContext.RolePermissions.Add(
+                RolePermission.Create(role.Id, permissionId, scope, tenantId));
+            added = true;
+        }
+
+        if (added)
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+    }
+
+    private async Task SeedDemoDataAsync(CancellationToken cancellationToken)
+    {
+        var password = _configuration["Seed:Demo:Password"];
+
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            _logger.LogWarning(
+                "Demo seeding is enabled but Seed:Demo:Password is not configured. Demo users were not created.");
+            return;
+        }
+
+        var tenantSlug = _configuration["Seed:Demo:TenantSlug"] ?? "demo";
+        var tenant = await _dbContext.Tenants
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(item => item.Slug == tenantSlug, cancellationToken);
+
+        if (tenant is null)
+        {
+            tenant = Tenant.Create("Demo Tenant", tenantSlug);
+            _dbContext.Tenants.Add(tenant);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        var storeSlug = _configuration["Seed:Demo:StoreSlug"] ?? "main";
+
+        var storeExists = await _dbContext.Stores
+            .IgnoreQueryFilters()
+            .AnyAsync(item => item.TenantId == tenant.Id && item.Slug == storeSlug, cancellationToken);
+
+        if (!storeExists)
+        {
+            _dbContext.Stores.Add(Store.Create(
+                tenant.Id,
+                "Demo Main Store",
+                storeSlug,
+                _configuration["Seed:Demo:CurrencyCode"] ?? "USD",
+                _configuration["Seed:Demo:TimeZoneId"] ?? "UTC"));
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        var tenantRoles = await EnsureTenantRolesAsync(tenant.Id, tenant.Slug, cancellationToken);
+        var vendorRole = await _roleManager.FindByNameAsync(VendorRoleName);
+
+        if (vendorRole is null)
+        {
+            await EnsureVendorRoleAsync(cancellationToken);
+            vendorRole = await _roleManager.FindByNameAsync(VendorRoleName);
+        }
+
+        await EnsureUserAsync(
+            _configuration["Seed:Demo:OwnerEmail"] ?? "owner@demo.local",
+            password,
+            UserScope.Tenant,
+            tenant.Id,
+            "Demo",
+            "Owner",
+            tenantRoles[TenantOwnerKey].Name!,
+            cancellationToken);
+
+        await EnsureUserAsync(
+            _configuration["Seed:Demo:CashierEmail"] ?? "cashier@demo.local",
+            password,
+            UserScope.Tenant,
+            tenant.Id,
+            "Demo",
+            "Cashier",
+            tenantRoles[CashierKey].Name!,
+            cancellationToken);
+
+        await EnsureUserAsync(
+            _configuration["Seed:Demo:VendorEmail"] ?? "admin@platform.local",
+            password,
+            UserScope.Vendor,
+            null,
+            "Platform",
+            "Admin",
+            vendorRole!.Name!,
+            cancellationToken);
+    }
+
+    private async Task EnsureUserAsync(
+        string email,
+        string password,
+        UserScope scope,
+        Guid? tenantId,
+        string firstName,
+        string lastName,
+        string roleName,
+        CancellationToken cancellationToken)
+    {
+        var normalizedEmail = email.Trim().ToLowerInvariant();
+        var user = await _userManager.FindByEmailAsync(normalizedEmail);
+
+        if (user is null)
+        {
+            user = new ApplicationUser
+            {
+                Id = Guid.NewGuid(),
+                UserName = normalizedEmail,
+                Email = normalizedEmail,
+                EmailConfirmed = true,
+                Scope = scope,
+                TenantId = tenantId,
+                FirstName = firstName,
+                LastName = lastName,
+                Status = AlcanceOne.Domain.Identity.UserStatus.Active,
+                CreatedAtUtc = DateTimeOffset.UtcNow
+            };
+
+            var createResult = await _userManager.CreateAsync(user, password);
+
+            if (!createResult.Succeeded)
+            {
+                throw new InvalidOperationException(
+                    $"Could not create demo user '{normalizedEmail}': {string.Join("; ", createResult.Errors.Select(error => error.Description))}");
+            }
+        }
+
+        if (!await _userManager.IsInRoleAsync(user, roleName))
+        {
+            var roleResult = await _userManager.AddToRoleAsync(user, roleName);
+
+            if (!roleResult.Succeeded)
+            {
+                throw new InvalidOperationException(
+                    $"Could not assign role '{roleName}' to '{normalizedEmail}'.");
+            }
+        }
+    }
+}
