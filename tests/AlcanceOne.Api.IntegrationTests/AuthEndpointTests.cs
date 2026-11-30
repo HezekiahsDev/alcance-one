@@ -3,6 +3,11 @@ using System.Net.Http.Json;
 using AlcanceOne.Application.Auth;
 using AlcanceOne.Application.Authorization;
 using AlcanceOne.Domain.Common;
+using AlcanceOne.Infrastructure.Identity;
+using AlcanceOne.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AlcanceOne.Api.IntegrationTests;
 
@@ -122,5 +127,96 @@ public sealed class AuthEndpointTests
             "/api/auth/refresh",
             new RefreshRequest(rotated.RefreshToken));
         Assert.Equal(HttpStatusCode.Unauthorized, revokedFamily.StatusCode);
+    }
+
+    [Fact]
+    public async Task Login_LocksAccountAfterRepeatedFailures()
+    {
+        var email = await _fixture.CreateTenantAUserAsync("lockout");
+        var client = _fixture.CreateClient();
+
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var failed = await client.PostAsJsonAsync(
+                "/api/auth/login",
+                new LoginRequest(email, "WrongPassword123!"));
+            Assert.Equal(HttpStatusCode.Unauthorized, failed.StatusCode);
+        }
+
+        // The correct password must now be rejected because the account is locked.
+        var locked = await client.PostAsJsonAsync(
+            "/api/auth/login",
+            new LoginRequest(email, _fixture.Data.Password));
+        Assert.Equal(HttpStatusCode.Unauthorized, locked.StatusCode);
+    }
+
+    [Fact]
+    public async Task Login_IsRateLimitedPerClient()
+    {
+        var client = _fixture.CreateClientWithAuthRateLimit(permitLimit: 3);
+        var request = new LoginRequest("nobody@rate-limit.test", "WrongPassword123!");
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var allowed = await client.PostAsJsonAsync("/api/auth/login", request);
+            Assert.Equal(HttpStatusCode.Unauthorized, allowed.StatusCode);
+        }
+
+        var throttled = await client.PostAsJsonAsync("/api/auth/login", request);
+        Assert.Equal(HttpStatusCode.TooManyRequests, throttled.StatusCode);
+    }
+
+    [Fact]
+    public async Task Login_AuditsFailedAttemptsForKnownUsers()
+    {
+        var email = await _fixture.CreateTenantAUserAsync("audit-failure");
+        var client = _fixture.CreateClient();
+
+        var failed = await client.PostAsJsonAsync(
+            "/api/auth/login",
+            new LoginRequest(email, "WrongPassword123!"));
+        Assert.Equal(HttpStatusCode.Unauthorized, failed.StatusCode);
+
+        using var scope = _fixture.Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var user = await userManager.FindByEmailAsync(email);
+        Assert.NotNull(user);
+
+        var actions = await dbContext.AuditLogs
+            .IgnoreQueryFilters()
+            .Where(log => log.ActorUserId == user.Id)
+            .Select(log => log.Action)
+            .ToListAsync();
+
+        Assert.Contains("auth.login_failed", actions);
+    }
+
+    [Fact]
+    public async Task Refresh_ConcurrentUseOfSameTokenIssuesAtMostOneNewToken()
+    {
+        var client = _fixture.CreateClient();
+        var login = await Phase0TestHelpers.LoginAsync(
+            client,
+            _fixture.Data.OwnerAEmail,
+            _fixture.Data.Password);
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ =>
+            _fixture.CreateClient().PostAsJsonAsync(
+                "/api/auth/refresh",
+                new RefreshRequest(login.Tokens.RefreshToken))));
+
+        var succeeded = responses.Where(response => response.StatusCode == HttpStatusCode.OK).ToList();
+        Assert.Single(succeeded);
+
+        // The losing requests count as reuse, so the whole token family is revoked,
+        // including the one token that was issued.
+        var issued = await succeeded[0].Content.ReadFromJsonAsync<TokenPair>();
+        Assert.NotNull(issued);
+
+        var followUp = await client.PostAsJsonAsync(
+            "/api/auth/refresh",
+            new RefreshRequest(issued.RefreshToken));
+        Assert.Equal(HttpStatusCode.Unauthorized, followUp.StatusCode);
     }
 }

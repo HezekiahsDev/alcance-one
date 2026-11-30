@@ -8,9 +8,11 @@ using AlcanceOne.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using AlcanceOne.Web.RateLimiting;
 using Npgsql;
 
 namespace AlcanceOne.Api.IntegrationTests;
@@ -32,6 +34,7 @@ public sealed class Phase0Fixture : IAsyncLifetime
     private readonly string _databaseName = $"alcance_one_tests_{Guid.NewGuid():N}";
     private string _adminConnectionString = string.Empty;
     private WebApplicationFactory<Program>? _factory;
+    private readonly List<WebApplicationFactory<Program>> _derivedFactories = [];
 
     public string ConnectionString { get; private set; } = string.Empty;
 
@@ -80,8 +83,47 @@ public sealed class Phase0Fixture : IAsyncLifetime
     public IServiceProvider Services =>
         (_factory ?? throw new InvalidOperationException("Fixture is not initialized.")).Services;
 
+    /// <summary>
+    /// Creates a client on a separate test host whose auth endpoints use the given
+    /// rate limit. The shared host uses a very high limit so the suite's many logins
+    /// are not throttled.
+    /// </summary>
+    public HttpClient CreateClientWithAuthRateLimit(int permitLimit)
+    {
+        var factory = (_factory ?? throw new InvalidOperationException("Fixture is not initialized."))
+            .WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+                services.Configure<AuthRateLimitOptions>(options =>
+                {
+                    options.PermitLimit = permitLimit;
+                    options.WindowSeconds = 300;
+                })));
+
+        _derivedFactories.Add(factory);
+        return factory.CreateClient();
+    }
+
+    /// <summary>
+    /// Creates an extra active tenant-A user for tests that mutate user state
+    /// (for example lockout), so shared fixture users stay usable.
+    /// </summary>
+    public async Task<string> CreateTenantAUserAsync(string emailPrefix)
+    {
+        using var scope = Services.CreateScope();
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var email = $"{emailPrefix}-{Guid.NewGuid():N}@tenant-a.test";
+
+        await CreateUserAsync(userManager, email, UserScope.Tenant, Data.TenantAId, "tenant-a.cashier");
+
+        return email;
+    }
+
     public async Task DisposeAsync()
     {
+        foreach (var factory in _derivedFactories)
+        {
+            factory.Dispose();
+        }
+
         if (_factory is not null)
         {
             _factory.Dispose();
@@ -208,6 +250,8 @@ public sealed class Phase0Fixture : IAsyncLifetime
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Development");
+            builder.ConfigureTestServices(services =>
+                services.Configure<AuthRateLimitOptions>(options => options.PermitLimit = 10_000));
         }
     }
 }

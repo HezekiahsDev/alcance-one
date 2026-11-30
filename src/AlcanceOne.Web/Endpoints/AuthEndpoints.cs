@@ -4,6 +4,7 @@ using AlcanceOne.Application.Authorization;
 using AlcanceOne.Application.Identity;
 using AlcanceOne.Application.MultiTenancy;
 using AlcanceOne.Infrastructure.Identity;
+using AlcanceOne.Web.RateLimiting;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 
@@ -23,25 +24,44 @@ public static class AuthEndpoints
             IAccessTokenService accessTokenService,
             IRefreshTokenService refreshTokenService,
             IAuditService auditService,
+            ILoggerFactory loggerFactory,
             HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             var email = request.Email.Trim().ToLowerInvariant();
             var user = await userManager.FindByEmailAsync(email);
 
-            if (user is null ||
-                user.Status != AlcanceOne.Domain.Identity.UserStatus.Active)
+            if (user is null)
             {
+                // No user to attach an audit row to; log without the submitted email (PII).
+                loggerFactory.CreateLogger(nameof(AuthEndpoints))
+                    .LogWarning("Login failed for unknown account from {RemoteIp}.",
+                        httpContext.Connection.RemoteIpAddress);
                 return Results.Unauthorized();
             }
 
+            if (user.Status != AlcanceOne.Domain.Identity.UserStatus.Active)
+            {
+                await WriteLoginFailureAsync(auditService, user, "inactive", cancellationToken);
+                return Results.Unauthorized();
+            }
+
+            // lockoutOnFailure counts failures and locks the account after
+            // Identity's Lockout.MaxFailedAccessAttempts (configured in Program.cs).
             var passwordCheck = await signInManager.CheckPasswordSignInAsync(
                 user,
                 request.Password,
-                lockoutOnFailure: false);
+                lockoutOnFailure: true);
 
             if (!passwordCheck.Succeeded)
             {
+                // Same 401 for wrong password and locked out, so the response does not
+                // reveal which accounts exist or are locked; the audit row records it.
+                await WriteLoginFailureAsync(
+                    auditService,
+                    user,
+                    passwordCheck.IsLockedOut ? "locked_out" : "invalid_password",
+                    cancellationToken);
                 return Results.Unauthorized();
             }
 
@@ -81,6 +101,7 @@ public static class AuthEndpoints
             return Results.Ok(response);
         })
         .AllowAnonymous()
+        .RequireRateLimiting(AuthRateLimiting.PolicyName)
         .WithName("Login");
 
         group.MapPost("/refresh", async (
@@ -132,6 +153,7 @@ public static class AuthEndpoints
             }
         })
         .AllowAnonymous()
+        .RequireRateLimiting(AuthRateLimiting.PolicyName)
         .WithName("RefreshToken");
 
         group.MapPost("/logout", async (
@@ -198,6 +220,22 @@ public static class AuthEndpoints
 
         return endpoints;
     }
+
+    private static Task WriteLoginFailureAsync(
+        IAuditService auditService,
+        ApplicationUser user,
+        string reason,
+        CancellationToken cancellationToken) =>
+        auditService.WriteAsync(
+            new AuditEntry(
+                user.Scope,
+                user.TenantId,
+                user.Id,
+                "auth.login_failed",
+                "ApplicationUser",
+                user.Id.ToString(),
+                new { reason }),
+            cancellationToken);
 
     private static TokenUser ToTokenUser(ApplicationUser user) =>
         new(

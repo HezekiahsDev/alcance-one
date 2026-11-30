@@ -19,6 +19,10 @@ public sealed record TenantResolutionResult(
         Guid? storeId = null) =>
         new(UserScope.Tenant, tenantId, userId, storeId);
 
+    /// <summary>
+    /// Anonymous storefront visitor. Uses <see cref="UserScope.Storefront"/>, not
+    /// <see cref="UserScope.Tenant"/>, so tenant staff query filters and policies never match.
+    /// </summary>
     public static TenantResolutionResult ForStorefront(Guid tenantId, Guid? storeId = null) =>
-        new(UserScope.Tenant, tenantId, StoreId: storeId);
+        new(UserScope.Storefront, tenantId, StoreId: storeId);
 }
