@@ -1,3 +1,4 @@
+using AlcanceOne.Application.MultiTenancy;
 using AlcanceOne.Domain.Common;
 using AlcanceOne.Domain.Identity;
 using AlcanceOne.Domain.MultiTenancy;
@@ -73,7 +74,7 @@ public sealed class DatabaseIntegrityTests
     public async Task RolePermissions_RejectTenantMappingWithoutTenant()
     {
         var (tenantId, _) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
-        var roleId = await GetBaseRoleIdAsync(tenantId, "Cashier");
+        var roleId = await _fixture.GetBaseRoleIdAsync(tenantId, "Cashier");
         var permissionId = await CreateTestPermissionAsync();
 
         using var scope = _fixture.Services.CreateScope();
@@ -119,7 +120,8 @@ public sealed class DatabaseIntegrityTests
         var email = await _fixture.CreateTenantAUserAsync("token-cascade");
         await Phase0TestHelpers.LoginAsync(_fixture.CreateClient(), email, _fixture.Data.Password);
 
-        using var scope = _fixture.Services.CreateScope();
+        // Act inside the user's tenant, as an admin operation would.
+        using var scope = _fixture.CreateScopeAs(TenantResolutionResult.ForSystem(UserScope.Tenant, _fixture.Data.TenantAId));
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var user = await userManager.FindByEmailAsync(email);
@@ -136,9 +138,9 @@ public sealed class DatabaseIntegrityTests
     public async Task DeletingRole_DeletesItsPermissionMappings()
     {
         var (tenantId, _) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
-        var roleId = await GetBaseRoleIdAsync(tenantId, "Cashier");
+        var roleId = await _fixture.GetBaseRoleIdAsync(tenantId, "Cashier");
 
-        using var scope = _fixture.Services.CreateScope();
+        using var scope = _fixture.CreateScopeAs(TenantResolutionResult.ForSystem(UserScope.Tenant, tenantId));
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
 
@@ -169,7 +171,7 @@ public sealed class DatabaseIntegrityTests
     public async Task DeletingPermissionInUse_IsRefused()
     {
         var (tenantId, _) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
-        var roleId = await GetBaseRoleIdAsync(tenantId, "Cashier");
+        var roleId = await _fixture.GetBaseRoleIdAsync(tenantId, "Cashier");
         var permissionId = await CreateTestPermissionAsync();
 
         using var scope = _fixture.Services.CreateScope();
@@ -179,17 +181,6 @@ public sealed class DatabaseIntegrityTests
 
         await AssertPostgresErrorAsync(PostgresErrorCodes.ForeignKeyViolation, () =>
             dbContext.Permissions.Where(permission => permission.Id == permissionId).ExecuteDeleteAsync());
-    }
-
-    private async Task<Guid> GetBaseRoleIdAsync(Guid tenantId, string systemRoleKey)
-    {
-        using var scope = _fixture.Services.CreateScope();
-        var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
-
-        return await roleManager.Roles
-            .Where(role => role.TenantId == tenantId && role.SystemRoleKey == systemRoleKey)
-            .Select(role => role.Id)
-            .SingleAsync();
     }
 
     private async Task<Guid> CreateTestPermissionAsync()

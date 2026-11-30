@@ -23,7 +23,7 @@ public static class AuthEndpoints
         group.MapPost("/login", async (
             LoginRequest request,
             SignInManager<ApplicationUser> signInManager,
-            UserManager<ApplicationUser> userManager,
+            IdentityLookup identityLookup,
             IAccessTokenService accessTokenService,
             IRefreshTokenService refreshTokenService,
             IAuditService auditService,
@@ -33,7 +33,8 @@ public static class AuthEndpoints
             CancellationToken cancellationToken) =>
         {
             var email = request.Email.Trim().ToLowerInvariant();
-            var user = await userManager.FindByEmailAsync(email);
+            // Sign-in happens before any tenant is known: look the user up past the filter.
+            var user = await identityLookup.FindUserByEmailAsync(email, cancellationToken);
 
             if (user is null)
             {
@@ -76,7 +77,7 @@ public static class AuthEndpoints
                 return Results.Unauthorized();
             }
 
-            var roles = (await userManager.GetRolesAsync(user)).ToArray();
+            var roles = await GetRoleNamesAsync(identityLookup, user, cancellationToken);
             var tokenUser = ToTokenUser(user);
 
             var accessToken = accessTokenService.CreateAccessToken(tokenUser, roles);
@@ -119,7 +120,7 @@ public static class AuthEndpoints
             RefreshRequest request,
             IRefreshTokenService refreshTokenService,
             IAccessTokenService accessTokenService,
-            UserManager<ApplicationUser> userManager,
+            IdentityLookup identityLookup,
             IAuditService auditService,
             AppDbContext dbContext,
             HttpContext httpContext,
@@ -132,7 +133,7 @@ public static class AuthEndpoints
                     httpContext.Connection.RemoteIpAddress?.ToString(),
                     cancellationToken);
 
-                var user = await userManager.FindByIdAsync(rotation.UserId.ToString());
+                var user = await identityLookup.FindUserByIdAsync(rotation.UserId, cancellationToken);
 
                 if (user is null ||
                     user.Status != AlcanceOne.Domain.Identity.UserStatus.Active ||
@@ -143,7 +144,7 @@ public static class AuthEndpoints
                     return Results.Unauthorized();
                 }
 
-                var roles = (await userManager.GetRolesAsync(user)).ToArray();
+                var roles = await GetRoleNamesAsync(identityLookup, user, cancellationToken);
                 var accessToken = accessTokenService.CreateAccessToken(ToTokenUser(user), roles);
 
                 await auditService.WriteAsync(
@@ -256,6 +257,15 @@ public static class AuthEndpoints
                     cancellationToken),
             _ => Task.FromResult(false)
         };
+
+    private static async Task<string[]> GetRoleNamesAsync(
+        IdentityLookup identityLookup,
+        ApplicationUser user,
+        CancellationToken cancellationToken) =>
+        (await identityLookup.GetRolesAsync(user, cancellationToken))
+            .Select(role => role.Name)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
 
     private static Task WriteLoginFailureAsync(
         IAuditService auditService,

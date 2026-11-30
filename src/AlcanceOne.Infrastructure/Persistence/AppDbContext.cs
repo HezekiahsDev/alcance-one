@@ -51,6 +51,23 @@ public sealed class AppDbContext : IdentityDbContext<ApplicationUser, Applicatio
             _tenantContext.Scope == UserScope.Tenant &&
             store.TenantId == _tenantContext.TenantId);
 
+        // Users and roles: own tenant only for tenant requests, vendor-only for vendor
+        // requests. Code that needs a user before any tenant is known (sign-in, refresh,
+        // permission resolution) goes through IdentityLookup instead.
+        builder.Entity<ApplicationUser>().HasQueryFilter(user =>
+            (_tenantContext.Scope == UserScope.Tenant &&
+             user.Scope == UserScope.Tenant &&
+             user.TenantId == _tenantContext.TenantId) ||
+            (_tenantContext.Scope == UserScope.Vendor &&
+             user.Scope == UserScope.Vendor));
+
+        builder.Entity<ApplicationRole>().HasQueryFilter(role =>
+            (_tenantContext.Scope == UserScope.Tenant &&
+             role.Scope == UserScope.Tenant &&
+             role.TenantId == _tenantContext.TenantId) ||
+            (_tenantContext.Scope == UserScope.Vendor &&
+             role.Scope == UserScope.Vendor));
+
         builder.Entity<RolePermission>().HasQueryFilter(mapping =>
             (_tenantContext.Scope == UserScope.Vendor &&
              mapping.Scope == PermissionScope.Vendor) ||

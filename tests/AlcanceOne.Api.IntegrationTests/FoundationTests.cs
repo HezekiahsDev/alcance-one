@@ -56,9 +56,10 @@ public sealed class FoundationTests
     public async Task Seed_CreatesExpectedTenantAndVendorRoles()
     {
         using var scope = _fixture.Services.CreateScope();
-        var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-        var roleNames = await roleManager.Roles
+        var roleNames = await dbContext.Roles
+            .IgnoreQueryFilters()
             .Select(role => role.Name)
             .ToListAsync();
 
@@ -133,11 +134,10 @@ public sealed class FoundationTests
         // as it is for a suspended-tenant request; the result must not depend on it.
         var email = await _fixture.CreateTenantAUserAsync("perm-scope");
 
+        var user = await _fixture.FindUserByEmailAsync(email);
+
         using var scope = _fixture.Services.CreateScope();
-        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var permissionService = scope.ServiceProvider.GetRequiredService<IPermissionService>();
-        var user = await userManager.FindByEmailAsync(email);
-        Assert.NotNull(user);
 
         var permissions = await permissionService.GetPermissionsAsync(user.Id);
 
@@ -149,7 +149,7 @@ public sealed class FoundationTests
     public async Task StartupSeed_RestoresMissingBasePermissionsForExistingTenants()
     {
         var (tenantId, _) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
-        var ownerRoleId = await GetTenantRoleIdAsync(tenantId, "TenantOwner");
+        var ownerRoleId = await _fixture.GetBaseRoleIdAsync(tenantId, "TenantOwner");
 
         // Simulate a role created before a permission was added to its base definition.
         using (var scope = _fixture.Services.CreateScope())
@@ -179,8 +179,8 @@ public sealed class FoundationTests
         await RunStartupSeedAsync();
 
         using var scope = _fixture.Services.CreateScope();
-        var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
-        var roleCount = await roleManager.Roles.CountAsync(role => role.TenantId == tenantId);
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var roleCount = await dbContext.Roles.IgnoreQueryFilters().CountAsync(role => role.TenantId == tenantId);
 
         Assert.Equal(3, roleCount);
     }
@@ -194,6 +194,7 @@ public sealed class FoundationTests
         {
             var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var cleared = await dbContext.Roles
+                .IgnoreQueryFilters()
                 .Where(role => role.TenantId == tenantId)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(role => role.SystemRoleKey, (string?)null));
             Assert.Equal(3, cleared);
@@ -202,8 +203,9 @@ public sealed class FoundationTests
         await RunStartupSeedAsync();
 
         using var verifyScope = _fixture.Services.CreateScope();
-        var roleManager = verifyScope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
-        var keys = await roleManager.Roles
+        var verifyContext = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var keys = await verifyContext.Roles
+            .IgnoreQueryFilters()
             .Where(role => role.TenantId == tenantId)
             .Select(role => role.SystemRoleKey)
             .OrderBy(key => key)
@@ -216,17 +218,6 @@ public sealed class FoundationTests
     {
         using var scope = _fixture.Services.CreateScope();
         await scope.ServiceProvider.GetRequiredService<IdentitySeeder>().SeedAsync();
-    }
-
-    private async Task<Guid> GetTenantRoleIdAsync(Guid tenantId, string displayName)
-    {
-        using var scope = _fixture.Services.CreateScope();
-        var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
-
-        return await roleManager.Roles
-            .Where(role => role.TenantId == tenantId && role.DisplayName == displayName)
-            .Select(role => role.Id)
-            .SingleAsync();
     }
 
     private async Task<List<string>> GetRolePermissionKeysAsync(Guid roleId)

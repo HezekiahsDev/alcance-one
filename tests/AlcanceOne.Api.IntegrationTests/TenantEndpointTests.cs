@@ -75,9 +75,7 @@ public sealed class TenantEndpointTests
     private async Task<bool> AuthorizeTenantAUserAsync(string email, string policy)
     {
         using var scope = _fixture.Services.CreateScope();
-        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        var user = await userManager.FindByEmailAsync(email);
-        Assert.NotNull(user);
+        var user = await _fixture.FindUserByEmailAsync(email);
 
         scope.ServiceProvider.GetRequiredService<ITenantContext>()
             .Apply(TenantResolutionResult.ForTenant(_fixture.Data.TenantAId, user.Id));

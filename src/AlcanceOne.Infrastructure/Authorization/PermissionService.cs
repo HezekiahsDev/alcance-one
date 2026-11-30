@@ -2,7 +2,6 @@ using AlcanceOne.Application.Authorization;
 using AlcanceOne.Domain.Common;
 using AlcanceOne.Infrastructure.Identity;
 using AlcanceOne.Infrastructure.Persistence;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 
@@ -13,19 +12,16 @@ public sealed class PermissionService : IPermissionService
     private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(5);
 
     private readonly AppDbContext _dbContext;
-    private readonly UserManager<ApplicationUser> _userManager;
-    private readonly RoleManager<ApplicationRole> _roleManager;
+    private readonly IdentityLookup _identityLookup;
     private readonly IMemoryCache _cache;
 
     public PermissionService(
         AppDbContext dbContext,
-        UserManager<ApplicationUser> userManager,
-        RoleManager<ApplicationRole> roleManager,
+        IdentityLookup identityLookup,
         IMemoryCache cache)
     {
         _dbContext = dbContext;
-        _userManager = userManager;
-        _roleManager = roleManager;
+        _identityLookup = identityLookup;
         _cache = cache;
     }
 
@@ -40,32 +36,30 @@ public sealed class PermissionService : IPermissionService
             return cached;
         }
 
-        var user = await _userManager.FindByIdAsync(userId.ToString());
+        // Permissions belong to the user, not the request, so the user and their roles are
+        // read past the request's tenant filter (constrained to the user's own scope).
+        var user = await _identityLookup.FindUserByIdAsync(userId, cancellationToken);
 
         if (user is null || user.Status != AlcanceOne.Domain.Identity.UserStatus.Active)
         {
             return new HashSet<string>(StringComparer.Ordinal);
         }
 
-        var roleNames = await _userManager.GetRolesAsync(user);
+        var roleIds = (await _identityLookup.GetRolesAsync(user, cancellationToken))
+            .Select(role => role.Id)
+            .ToList();
 
-        if (roleNames.Count == 0)
+        if (roleIds.Count == 0)
         {
             return new HashSet<string>(StringComparer.Ordinal);
         }
-
-        var roleIds = await _roleManager.Roles
-            .Where(role => roleNames.Contains(role.Name!))
-            .Select(role => role.Id)
-            .ToListAsync(cancellationToken);
 
         var expectedScope = user.Scope == UserScope.Vendor
             ? PermissionScope.Vendor
             : PermissionScope.Tenant;
 
-        // Permissions belong to the user, not the request, and the result is cached per
-        // user. So bypass the request-scoped query filter (which returns nothing when the
-        // request has no scope) and constrain to the user's own scope and tenant explicitly.
+        // Cached per user, so bypass the request-scoped RolePermission filter (which returns
+        // nothing when the request has no scope) and constrain to the user's tenant explicitly.
         var expectedTenantId = user.Scope == UserScope.Tenant ? user.TenantId : null;
 
         var keys = await _dbContext.RolePermissions
