@@ -11,5 +11,13 @@ public sealed class ApplicationRole : IdentityRole<Guid>
 
     public string DisplayName { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Stable identifier for seeded base roles (for example <c>TenantOwner</c>), unique per
+    /// tenant. Null for custom roles. Seeding finds base roles by this key, never by
+    /// <see cref="IdentityRole{TKey}.Name"/> (which embeds the tenant slug at creation time)
+    /// or <see cref="DisplayName"/> (which tenants may rename).
+    /// </summary>
+    public string? SystemRoleKey { get; set; }
+
     public string? Description { get; set; }
 }

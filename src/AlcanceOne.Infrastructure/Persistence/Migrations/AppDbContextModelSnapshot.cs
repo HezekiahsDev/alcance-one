@@ -289,6 +289,10 @@ namespace AlcanceOne.Infrastructure.Persistence.Migrations
                     b.Property<int>("Scope")
                         .HasColumnType("integer");
 
+                    b.Property<string>("SystemRoleKey")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
                     b.Property<Guid?>("TenantId")
                         .HasColumnType("uuid");
 
@@ -299,6 +303,12 @@ namespace AlcanceOne.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("RoleNameIndex");
 
                     b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "SystemRoleKey")
+                        .IsUnique()
+                        .HasFilter("\"SystemRoleKey\" IS NOT NULL");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("TenantId", "SystemRoleKey"), false);
 
                     b.ToTable("AspNetRoles", (string)null);
                 });

@@ -106,13 +106,13 @@ public sealed class Phase0Fixture : IAsyncLifetime
     /// Creates an extra active tenant-A user for tests that mutate user state
     /// (for example lockout), so shared fixture users stay usable.
     /// </summary>
-    public async Task<string> CreateTenantAUserAsync(string emailPrefix)
+    public async Task<string> CreateTenantAUserAsync(string emailPrefix, string roleName = "tenant-a.cashier")
     {
         using var scope = Services.CreateScope();
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var email = $"{emailPrefix}-{Guid.NewGuid():N}@tenant-a.test";
 
-        await CreateUserAsync(userManager, email, UserScope.Tenant, Data.TenantAId, "tenant-a.cashier");
+        await CreateUserAsync(userManager, email, UserScope.Tenant, Data.TenantAId, roleName);
 
         return email;
     }

@@ -110,6 +110,11 @@ builder.Services
         policy.Requirements.Add(new TenantScopeRequirement());
         policy.Requirements.Add(new PermissionRequirement(PermissionConstants.TenantSettingsManage));
     })
+    .AddPolicy(AuthorizationPolicies.CanReadStores, policy =>
+    {
+        policy.Requirements.Add(new TenantScopeRequirement());
+        policy.Requirements.Add(new PermissionRequirement(PermissionConstants.StoresRead));
+    })
     .AddPolicy(AuthorizationPolicies.CanReadAnalytics, policy =>
     {
         policy.Requirements.Add(new TenantScopeRequirement());

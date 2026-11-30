@@ -5,6 +5,7 @@ public static class PermissionConstants
     public const string TenantSettingsManage = "tenant.settings.manage";
     public const string UsersManage = "users.manage";
     public const string RolesManage = "roles.manage";
+    public const string StoresRead = "stores.read";
     public const string CatalogRead = "catalog.read";
     public const string CatalogManage = "catalog.manage";
     public const string InventoryRead = "inventory.read";
@@ -33,6 +34,7 @@ public static class PermissionConstants
         TenantSettingsManage,
         UsersManage,
         RolesManage,
+        StoresRead,
         CatalogRead,
         CatalogManage,
         InventoryRead,
@@ -64,6 +66,7 @@ public static class PermissionConstants
 
     public static readonly IReadOnlyCollection<string> StoreManagerPermissions =
     [
+        StoresRead,
         CatalogRead,
         CatalogManage,
         InventoryRead,
@@ -77,6 +80,7 @@ public static class PermissionConstants
 
     public static readonly IReadOnlyCollection<string> CashierPermissions =
     [
+        StoresRead,
         CatalogRead,
         InventoryRead,
         OrdersRead,

@@ -40,6 +40,7 @@ public sealed class IdentitySeeder
     public async Task SeedAsync(CancellationToken cancellationToken = default)
     {
         await EnsureVendorRoleAsync(cancellationToken);
+        await SyncTenantBaseRolesAsync(cancellationToken);
 
         if (!_configuration.GetValue<bool>("Seed:DemoData"))
         {
@@ -90,6 +91,25 @@ public sealed class IdentitySeeder
         };
     }
 
+    /// <summary>
+    /// Brings every non-deleted tenant's base roles up to date with the current
+    /// definitions in <see cref="PermissionConstants"/>. Add-only: permissions are
+    /// granted when missing, never removed, so later per-tenant customisation survives.
+    /// </summary>
+    private async Task SyncTenantBaseRolesAsync(CancellationToken cancellationToken)
+    {
+        var tenants = await _dbContext.Tenants
+            .IgnoreQueryFilters()
+            .Where(tenant => !tenant.IsDeleted)
+            .Select(tenant => new { tenant.Id, tenant.Slug })
+            .ToListAsync(cancellationToken);
+
+        foreach (var tenant in tenants)
+        {
+            await EnsureTenantRolesAsync(tenant.Id, tenant.Slug, cancellationToken);
+        }
+    }
+
     private async Task EnsureVendorRoleAsync(CancellationToken cancellationToken)
     {
         await EnsureRoleAsync(
@@ -103,40 +123,52 @@ public sealed class IdentitySeeder
 
     private async Task<ApplicationRole> EnsureRoleAsync(
         string roleName,
-        string displayName,
+        string systemRoleKey,
         UserScope scope,
         Guid? tenantId,
         IReadOnlyCollection<string> permissionKeys,
         CancellationToken cancellationToken)
     {
-        var role = await _roleManager.FindByNameAsync(roleName);
+        var role = await _roleManager.Roles.SingleOrDefaultAsync(
+            item => item.TenantId == tenantId && item.SystemRoleKey == systemRoleKey,
+            cancellationToken);
 
         if (role is null)
         {
-            role = new ApplicationRole
-            {
-                Id = Guid.NewGuid(),
-                Name = roleName,
-                DisplayName = displayName,
-                Description = $"Seeded {displayName} role.",
-                Scope = scope,
-                TenantId = tenantId
-            };
+            var existingByName = await _roleManager.FindByNameAsync(roleName);
 
-            var createResult = await _roleManager.CreateAsync(role);
-
-            if (!createResult.Succeeded)
+            if (existingByName is not null &&
+                existingByName.SystemRoleKey is null &&
+                existingByName.TenantId == tenantId &&
+                existingByName.Scope == scope)
             {
-                throw new InvalidOperationException(
-                    $"Could not create role '{roleName}': {string.Join("; ", createResult.Errors.Select(error => error.Description))}");
+                // Role seeded before SystemRoleKey existed: adopt it once by name.
+                existingByName.SystemRoleKey = systemRoleKey;
+                await ThrowIfFailedAsync(_roleManager.UpdateAsync(existingByName), roleName);
+                role = existingByName;
             }
-        }
-        else
-        {
-            role.DisplayName = displayName;
-            role.Scope = scope;
-            role.TenantId = tenantId;
-            await _roleManager.UpdateAsync(role);
+            else
+            {
+                // Names are globally unique and embed the slug at creation time, so a
+                // reused slug can collide with another tenant's role; fall back to the id.
+                if (existingByName is not null && tenantId is not null)
+                {
+                    roleName = $"{tenantId.Value:N}.{roleName[(roleName.IndexOf('.') + 1)..]}";
+                }
+
+                role = new ApplicationRole
+                {
+                    Id = Guid.NewGuid(),
+                    Name = roleName,
+                    DisplayName = systemRoleKey,
+                    SystemRoleKey = systemRoleKey,
+                    Description = $"Seeded {systemRoleKey} role.",
+                    Scope = scope,
+                    TenantId = tenantId
+                };
+
+                await ThrowIfFailedAsync(_roleManager.CreateAsync(role), roleName);
+            }
         }
 
         var permissionScope = scope == UserScope.Vendor
@@ -146,6 +178,17 @@ public sealed class IdentitySeeder
         await AssignPermissionsAsync(role, permissionKeys, permissionScope, tenantId, cancellationToken);
 
         return role;
+    }
+
+    private static async Task ThrowIfFailedAsync(Task<IdentityResult> operation, string roleName)
+    {
+        var result = await operation;
+
+        if (!result.Succeeded)
+        {
+            throw new InvalidOperationException(
+                $"Could not save role '{roleName}': {string.Join("; ", result.Errors.Select(error => error.Description))}");
+        }
     }
 
     private async Task AssignPermissionsAsync(
