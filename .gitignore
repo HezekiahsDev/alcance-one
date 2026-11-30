@@ -1,0 +1,40 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+
+# Test/coverage
+coverage/
+*.coverage
+*.coveragexml
+TestResults/
+
+# Angular/Node
+node_modules/
+dist/
+.angular/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Env/secrets
+.env
+.env.*
+!.env.example
+appsettings.Local.json
+appsettings.*.Local.json
+secrets.json
+
+# OS/editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+
+# Published output
+publish/
+out/

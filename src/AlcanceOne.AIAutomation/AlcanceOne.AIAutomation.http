@@ -1,0 +1,6 @@
+@AlcanceOne.AIAutomation_HostAddress = http://localhost:5033
+
+GET {{AlcanceOne.AIAutomation_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

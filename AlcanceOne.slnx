@@ -1,0 +1,25 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AlcanceOne.AIAutomation.Domain/AlcanceOne.AIAutomation.Domain.csproj" />
+    <Project Path="src/AlcanceOne.AIAutomation.Infrastructure/AlcanceOne.AIAutomation.Infrastructure.csproj" />
+    <Project Path="src/AlcanceOne.AIAutomation/AlcanceOne.AIAutomation.csproj" />
+    <Project Path="src/AlcanceOne.Analytics/AlcanceOne.Analytics.csproj" />
+    <Project Path="src/AlcanceOne.Application/AlcanceOne.Application.csproj" />
+    <Project Path="src/AlcanceOne.Billing/AlcanceOne.Billing.csproj" />
+    <Project Path="src/AlcanceOne.Domain/AlcanceOne.Domain.csproj" />
+    <Project Path="src/AlcanceOne.Infrastructure/AlcanceOne.Infrastructure.csproj" />
+    <Project Path="src/AlcanceOne.Media/AlcanceOne.Media.csproj" />
+    <Project Path="src/AlcanceOne.Notifications/AlcanceOne.Notifications.csproj" />
+    <Project Path="src/AlcanceOne.Payments.Domain/AlcanceOne.Payments.Domain.csproj" />
+    <Project Path="src/AlcanceOne.Payments.Infrastructure/AlcanceOne.Payments.Infrastructure.csproj" />
+    <Project Path="src/AlcanceOne.Payments/AlcanceOne.Payments.csproj" />
+    <Project Path="src/AlcanceOne.Search/AlcanceOne.Search.csproj" />
+    <Project Path="src/AlcanceOne.Web/AlcanceOne.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AlcanceOne.Analytics.Tests/AlcanceOne.Analytics.Tests.csproj" />
+    <Project Path="tests/AlcanceOne.Api.IntegrationTests/AlcanceOne.Api.IntegrationTests.csproj" />
+    <Project Path="tests/AlcanceOne.Application.Tests/AlcanceOne.Application.Tests.csproj" />
+    <Project Path="tests/AlcanceOne.Domain.Tests/AlcanceOne.Domain.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  dotnet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Restore
+        run: dotnet restore AlcanceOne.slnx
+      - name: Build
+        run: dotnet build AlcanceOne.slnx --no-restore -c Release
+      - name: Test
+        run: dotnet test AlcanceOne.slnx --no-build -c Release
+
+  angular:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client/pos-admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/pos-admin/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Build
+        run: npm run build

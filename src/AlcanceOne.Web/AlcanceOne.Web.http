@@ -1,0 +1,6 @@
+@AlcanceOne.Web_HostAddress = http://localhost:5172
+
+GET {{AlcanceOne.Web_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\AlcanceOne.Application\AlcanceOne.Application.csproj" />
+    <ProjectReference Include="..\AlcanceOne.Domain\AlcanceOne.Domain.csproj" />
+    <ProjectReference Include="..\AlcanceOne.Infrastructure\AlcanceOne.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>
