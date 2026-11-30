@@ -29,7 +29,9 @@ public sealed class VendorEndpointTests
         Assert.NotNull(tenants);
         Assert.Contains(tenants, tenant => tenant.Id == _fixture.Data.TenantAId);
         Assert.Contains(tenants, tenant => tenant.Id == _fixture.Data.TenantBId);
-        Assert.All(tenants, tenant => Assert.Equal(TenantStatus.Active.ToString(), tenant.Status));
+        Assert.Equal(
+            TenantStatus.Active.ToString(),
+            tenants.Single(tenant => tenant.Id == _fixture.Data.TenantAId).Status);
     }
 
     [Fact]
@@ -49,14 +51,34 @@ public sealed class VendorEndpointTests
     [Fact]
     public async Task Vendor_IsDeniedWithMissingPlatformPermission()
     {
+        var email = await _fixture.CreateVendorUserWithoutRolesAsync();
+        var login = await Phase0TestHelpers.LoginAsync(
+            _fixture.CreateClient(),
+            email,
+            _fixture.Data.Password);
+        var client = Phase0TestHelpers.CreateAuthenticatedClient(_fixture, login);
+
+        var response = await client.GetAsync("/api/vendor/tenants");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Vendor_TenantListExcludesSoftDeletedTenants()
+    {
+        var (deletedTenantId, _) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
+        await _fixture.UpdateTenantAsync(deletedTenantId, tenant => tenant.SoftDelete());
+
         var login = await Phase0TestHelpers.LoginAsync(
             _fixture.CreateClient(),
             _fixture.Data.VendorEmail,
             _fixture.Data.Password);
         var client = Phase0TestHelpers.CreateAuthenticatedClient(_fixture, login);
 
-        var response = await client.GetAsync("/api/tenant/stores");
+        var tenants = await client.GetFromJsonAsync<List<TenantSummary>>("/api/vendor/tenants");
 
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.NotNull(tenants);
+        Assert.Contains(tenants, tenant => tenant.Id == _fixture.Data.TenantAId);
+        Assert.DoesNotContain(tenants, tenant => tenant.Id == deletedTenantId);
     }
 }

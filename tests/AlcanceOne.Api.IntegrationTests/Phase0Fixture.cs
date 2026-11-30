@@ -144,6 +144,51 @@ public sealed class Phase0Fixture : IAsyncLifetime
         await drop.ExecuteNonQueryAsync();
     }
 
+    /// <summary>
+    /// Creates an isolated active tenant with one owner, for tests that change
+    /// tenant state (suspend, delete) without touching the shared tenants A and B.
+    /// </summary>
+    public async Task<(Guid TenantId, string OwnerEmail)> CreateIsolatedTenantWithOwnerAsync()
+    {
+        using var scope = Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var identitySeeder = scope.ServiceProvider.GetRequiredService<IdentitySeeder>();
+
+        var slug = $"iso-{Guid.NewGuid():N}"[..20];
+        var tenant = Tenant.Create("Isolated Tenant", slug);
+        dbContext.Tenants.Add(tenant);
+        await dbContext.SaveChangesAsync();
+
+        var roles = await identitySeeder.EnsureTenantRolesAsync(tenant.Id, slug);
+        var email = $"owner@{slug}.test";
+        await CreateUserAsync(userManager, email, UserScope.Tenant, tenant.Id, roles["TenantOwner"].Name!);
+
+        return (tenant.Id, email);
+    }
+
+    /// <summary>Changes a tenant directly in the database, bypassing query filters.</summary>
+    public async Task UpdateTenantAsync(Guid tenantId, Action<Tenant> change)
+    {
+        using var scope = Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var tenant = await dbContext.Tenants.IgnoreQueryFilters().SingleAsync(item => item.Id == tenantId);
+        change(tenant);
+        await dbContext.SaveChangesAsync();
+    }
+
+    /// <summary>Creates an active vendor-scope user with no roles, so no platform permissions.</summary>
+    public async Task<string> CreateVendorUserWithoutRolesAsync()
+    {
+        using var scope = Services.CreateScope();
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var email = $"no-perms-{Guid.NewGuid():N}@platform.test";
+
+        await CreateUserAsync(userManager, email, UserScope.Vendor, null, roleName: null);
+
+        return email;
+    }
+
     private static async Task<Phase0TestData> SeedTestDataAsync(IServiceProvider services)
     {
         using var scope = services.CreateScope();
@@ -213,7 +258,7 @@ public sealed class Phase0Fixture : IAsyncLifetime
         string email,
         UserScope scope,
         Guid? tenantId,
-        string roleName)
+        string? roleName)
     {
         var user = new ApplicationUser
         {
@@ -235,6 +280,11 @@ public sealed class Phase0Fixture : IAsyncLifetime
         {
             throw new InvalidOperationException(
                 $"Could not create test user {email}: {string.Join("; ", result.Errors.Select(error => error.Description))}");
+        }
+
+        if (roleName is null)
+        {
+            return;
         }
 
         var roleResult = await userManager.AddToRoleAsync(user, roleName);

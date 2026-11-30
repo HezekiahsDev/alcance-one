@@ -125,4 +125,23 @@ public sealed class FoundationTests
         Assert.Empty(await dbContext.Stores.ToListAsync());
         Assert.Empty(await dbContext.Tenants.ToListAsync());
     }
+
+    [Fact]
+    public async Task PermissionService_ResolvesUserPermissionsRegardlessOfRequestScope()
+    {
+        // A fresh user, so nothing is cached for them yet. The request scope is None,
+        // as it is for a suspended-tenant request; the result must not depend on it.
+        var email = await _fixture.CreateTenantAUserAsync("perm-scope");
+
+        using var scope = _fixture.Services.CreateScope();
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var permissionService = scope.ServiceProvider.GetRequiredService<IPermissionService>();
+        var user = await userManager.FindByEmailAsync(email);
+        Assert.NotNull(user);
+
+        var permissions = await permissionService.GetPermissionsAsync(user.Id);
+
+        Assert.Contains(PermissionConstants.OrdersRead, permissions);
+        Assert.DoesNotContain(PermissionConstants.UsersManage, permissions);
+    }
 }

@@ -3,10 +3,13 @@ using AlcanceOne.Application.Auth;
 using AlcanceOne.Application.Authorization;
 using AlcanceOne.Application.Identity;
 using AlcanceOne.Application.MultiTenancy;
+using AlcanceOne.Domain.Common;
 using AlcanceOne.Infrastructure.Identity;
+using AlcanceOne.Infrastructure.Persistence;
 using AlcanceOne.Web.RateLimiting;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 
 namespace AlcanceOne.Web.Endpoints;
 
@@ -24,6 +27,7 @@ public static class AuthEndpoints
             IAccessTokenService accessTokenService,
             IRefreshTokenService refreshTokenService,
             IAuditService auditService,
+            AppDbContext dbContext,
             ILoggerFactory loggerFactory,
             HttpContext httpContext,
             CancellationToken cancellationToken) =>
@@ -62,6 +66,13 @@ public static class AuthEndpoints
                     user,
                     passwordCheck.IsLockedOut ? "locked_out" : "invalid_password",
                     cancellationToken);
+                return Results.Unauthorized();
+            }
+
+            // Checked after the password so failures still count toward lockout.
+            if (!await HasActiveScopeAsync(dbContext, user, cancellationToken))
+            {
+                await WriteLoginFailureAsync(auditService, user, "tenant_inactive", cancellationToken);
                 return Results.Unauthorized();
             }
 
@@ -110,6 +121,7 @@ public static class AuthEndpoints
             IAccessTokenService accessTokenService,
             UserManager<ApplicationUser> userManager,
             IAuditService auditService,
+            AppDbContext dbContext,
             HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
@@ -123,8 +135,11 @@ public static class AuthEndpoints
                 var user = await userManager.FindByIdAsync(rotation.UserId.ToString());
 
                 if (user is null ||
-                    user.Status != AlcanceOne.Domain.Identity.UserStatus.Active)
+                    user.Status != AlcanceOne.Domain.Identity.UserStatus.Active ||
+                    !await HasActiveScopeAsync(dbContext, user, cancellationToken))
                 {
+                    // The rotated token is never returned; revoke it so the session ends here.
+                    await refreshTokenService.RevokeAsync(rotation.Token.Token, cancellationToken);
                     return Results.Unauthorized();
                 }
 
@@ -220,6 +235,27 @@ public static class AuthEndpoints
 
         return endpoints;
     }
+
+    /// <summary>
+    /// Vendor users are always eligible; tenant users only while their tenant is
+    /// active and not deleted. Any other scope is never eligible for tokens.
+    /// </summary>
+    private static Task<bool> HasActiveScopeAsync(
+        AppDbContext dbContext,
+        ApplicationUser user,
+        CancellationToken cancellationToken) =>
+        user.Scope switch
+        {
+            UserScope.Vendor => Task.FromResult(true),
+            UserScope.Tenant when user.TenantId is not null => dbContext.Tenants
+                .IgnoreQueryFilters()
+                .AnyAsync(
+                    tenant => tenant.Id == user.TenantId &&
+                              tenant.Status == TenantStatus.Active &&
+                              !tenant.IsDeleted,
+                    cancellationToken),
+            _ => Task.FromResult(false)
+        };
 
     private static Task WriteLoginFailureAsync(
         IAuditService auditService,

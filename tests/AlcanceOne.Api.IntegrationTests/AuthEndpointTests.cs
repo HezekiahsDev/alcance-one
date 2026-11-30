@@ -151,6 +151,26 @@ public sealed class AuthEndpointTests
     }
 
     [Fact]
+    public async Task SuspendedTenant_UserCannotLogInOrRefresh()
+    {
+        var (tenantId, ownerEmail) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
+        var client = _fixture.CreateClient();
+        var login = await Phase0TestHelpers.LoginAsync(client, ownerEmail, _fixture.Data.Password);
+
+        await _fixture.UpdateTenantAsync(tenantId, tenant => tenant.SetStatus(TenantStatus.Suspended));
+
+        var refresh = await client.PostAsJsonAsync(
+            "/api/auth/refresh",
+            new RefreshRequest(login.Tokens.RefreshToken));
+        Assert.Equal(HttpStatusCode.Unauthorized, refresh.StatusCode);
+
+        var relogin = await client.PostAsJsonAsync(
+            "/api/auth/login",
+            new LoginRequest(ownerEmail, _fixture.Data.Password));
+        Assert.Equal(HttpStatusCode.Unauthorized, relogin.StatusCode);
+    }
+
+    [Fact]
     public async Task Login_IsRateLimitedPerClient()
     {
         var client = _fixture.CreateClientWithAuthRateLimit(permitLimit: 3);
