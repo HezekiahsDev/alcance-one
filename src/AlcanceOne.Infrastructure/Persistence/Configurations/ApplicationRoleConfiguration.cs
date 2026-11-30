@@ -1,3 +1,4 @@
+using AlcanceOne.Domain.MultiTenancy;
 using AlcanceOne.Infrastructure.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -10,6 +11,15 @@ internal sealed class ApplicationRoleConfiguration : IEntityTypeConfiguration<Ap
     {
         builder.Property(role => role.TenantId);
         builder.HasIndex(role => role.TenantId);
+
+        builder.HasOne<Tenant>()
+            .WithMany()
+            .HasForeignKey(role => role.TenantId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.ToTable(table => table.HasCheckConstraint(
+            ScopeConstraints.RoleScopeTenant,
+            ScopeConstraints.ScopeMatchesTenantSql));
 
         builder.Property(role => role.Scope)
             .HasConversion<int>()

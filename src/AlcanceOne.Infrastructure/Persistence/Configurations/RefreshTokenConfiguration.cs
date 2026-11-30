@@ -1,4 +1,5 @@
 using AlcanceOne.Domain.Identity;
+using AlcanceOne.Infrastructure.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -19,5 +20,10 @@ internal sealed class RefreshTokenConfiguration : IEntityTypeConfiguration<Refre
         builder.HasIndex(token => token.UserId);
         builder.HasIndex(token => token.FamilyId);
         builder.HasIndex(token => token.ExpiresAtUtc);
+
+        builder.HasOne<ApplicationUser>()
+            .WithMany()
+            .HasForeignKey(token => token.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }

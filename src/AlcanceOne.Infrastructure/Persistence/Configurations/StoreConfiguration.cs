@@ -31,5 +31,10 @@ internal sealed class StoreConfiguration : IEntityTypeConfiguration<Store>
 
         builder.HasIndex(store => new { store.TenantId, store.Slug }).IsUnique();
         builder.HasIndex(store => store.TenantId);
+
+        builder.HasOne<Tenant>()
+            .WithMany()
+            .HasForeignKey(store => store.TenantId)
+            .OnDelete(DeleteBehavior.Restrict);
     }
 }
