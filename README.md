@@ -149,70 +149,101 @@ alcance-one/
   .github/
     workflows/
       ci.yml                       # .NET and Angular CI
+  .opencode/
+    agents/alcance-one.md
+    skills/alcance-one-conventions/SKILL.md
   .config/                         # Local .NET tool manifests, when added
+  AGENTS.md                        # Root project ground rules
+  README.md
   client/
-    pos-admin/                     # Angular PWA
+    pos-admin/                     # Angular tenant POS/admin + vendor console PWA
       src/app/
         core/
-          api/                     # Future generated API clients
-          auth/                    # Future permissions/policies/entitlement checks
-          offline/                 # Future Dexie DB, sync queue, connectivity
+          api/generated/           # Future generated OpenAPI clients
+          auth/{guards,services,models}/
+          offline/{db,sync,connectivity}/
         features/
           tenant/
-            admin/
-            ai-automation/
-            analytics/
-            billing/
-            fulfillment-returns/
-            inventory-purchasing/
-            notifications/
-            onboarding/
-            pos/
-            promotions-loyalty/
-            storefront-customization/
-            support/
+            pos/{components,models,services}/
+            admin/{components,models,services}/
+            storefront-customization/{components,models,services}/
+            support/{components,models,services}/
+            ai-automation/{components,models,services}/
+            analytics/{components,models,services}/
+            onboarding/{components,models,services}/
+            billing/{components,models,services}/
+            notifications/{components,models,services}/
+            inventory-purchasing/{components,models,services}/
+            fulfillment-returns/{components,models,services}/
+            promotions-loyalty/{components,models,services}/
           vendor/
-            analytics/
-            billing/
-            platform-ops/
-        shared/
+            platform-ops/{components,models,services}/
+            analytics/{components,models,services}/
+            billing/{components,models,services}/
+        shared/{components,directives,pipes,models}/
       public/
         manifest.webmanifest
         icons/
       ngsw-config.json
   docs/
     alcance-one-plan.md
+    AGENTS.md
     decisions/
       0001-repo-strategy.md
       0002-tenant-vendor-boundaries.md
   src/
-    AlcanceOne.AIAutomation/
-    AlcanceOne.AIAutomation.Domain/
-    AlcanceOne.AIAutomation.Infrastructure/
-    AlcanceOne.Analytics/
-    AlcanceOne.Application/
-    AlcanceOne.Billing/
     AlcanceOne.Domain/
+      Common/ MultiTenancy/ Identity/ Platform/
+      Catalog/ Inventory/ Orders/ Support/ Audit/
+    AlcanceOne.Application/
+      Common/ MultiTenancy/ Authorization/ Entitlements/
+      Tenant/ Vendor/ Catalog/ Inventory/ Orders/ Support/
     AlcanceOne.Infrastructure/
-    AlcanceOne.Media/
-    AlcanceOne.Notifications/
-    AlcanceOne.Payments/
-    AlcanceOne.Payments.Domain/
-    AlcanceOne.Payments.Infrastructure/
-    AlcanceOne.Search/
+      Persistence/{Configurations,Migrations}/
+      Identity/ MultiTenancy/ Authorization/ ExternalServices/
     AlcanceOne.Web/
+      Endpoints/{Tenant,Vendor}/
+      Areas/Storefront/Pages/
+      Middleware/
+      wwwroot/storefront/
+    AlcanceOne.Payments.Domain/
+      PaymentIntents/ Providers/ Webhooks/ Reconciliation/
+    AlcanceOne.Payments.Infrastructure/
+      Persistence/ Providers/{Payvessel,SafeHaven}/ Webhooks/
+    AlcanceOne.Payments/
+      Endpoints/{Payments,Webhooks}/ Workers/
+    AlcanceOne.AIAutomation.Domain/
+      Conversations/ Channels/ Orders/ Automations/
+    AlcanceOne.AIAutomation.Infrastructure/
+      Persistence/ Channels/{WhatsApp,Telegram}/ Providers/
+    AlcanceOne.AIAutomation/
+      Endpoints/{Webhooks,Bots}/ Workers/
+    AlcanceOne.Analytics/
+      ReadModels/ Rollups/ Reports/ Exports/
+    AlcanceOne.Billing/
+      Subscriptions/ Invoices/ Dunning/
+    AlcanceOne.Notifications/
+      Templates/ Preferences/ Providers/
+    AlcanceOne.Media/
+      Storage/ Images/
+    AlcanceOne.Search/
+      Indexing/ Querying/
   tests/
-    AlcanceOne.Analytics.Tests/
-    AlcanceOne.Api.IntegrationTests/
-    AlcanceOne.Application.Tests/
     AlcanceOne.Domain.Tests/
+      MultiTenancy/ Identity/ Catalog/ Inventory/ Orders/
+    AlcanceOne.Application.Tests/
+      Authorization/ MultiTenancy/ UseCases/
+    AlcanceOne.Api.IntegrationTests/
+      Tenant/ Vendor/ Storefront/
+    AlcanceOne.Analytics.Tests/
+      Rollups/ Exports/
   .editorconfig
   .env.example
   .gitignore
   AlcanceOne.slnx
   docker-compose.yml
   global.json
-  README.md
+  opencode.jsonc
 ```
 
 ## Technology stack
@@ -412,7 +443,10 @@ Pre-Phase 0 setup is complete:
 - [x] Docker Compose PostgreSQL 17
 - [x] GitHub Actions CI
 - [x] Root `.gitignore`, `.editorconfig`, and `global.json`
-- [x] Architecture plan and ADR
+- [x] Architecture plan and ADRs
+- [x] Tenant/vendor boundary and ADR 0002
+- [x] OpenCode `AGENTS.md`, skill, and project agent
+- [x] Phase 0 internal folder scaffold
 - [x] .NET build and tests verified
 - [x] Angular production build verified
 - [x] Docker Compose config verified
@@ -435,6 +469,7 @@ Phase 0 will focus on turning the scaffold into a working foundation:
 ## Documentation
 
 - [Full project plan](docs/alcance-one-plan.md)
+- [Phase 0 foundation implementation plan](docs/phase-0-foundation-plan.md)
 - [ADR 0001 — Repository strategy](docs/decisions/0001-repo-strategy.md)
 - [ADR 0002 — Tenant and vendor boundaries](docs/decisions/0002-tenant-vendor-boundaries.md)
 - [CI workflow](.github/workflows/ci.yml)

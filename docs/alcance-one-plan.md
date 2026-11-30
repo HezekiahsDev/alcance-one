@@ -359,6 +359,8 @@ alcance-one/
 
 ### Phase 0 — Foundation (1–2 weeks)
 
+Detailed implementation sequence: [Phase 0 Foundation Implementation Plan](phase-0-foundation-plan.md).
+
 - Repo setup, solution structure, CI, lint/test, Docker/Postgres dev environment.
 - EF Core + Identity + tenancy scaffolding + base audit/logging.
 - Angular workspace, Angular Material/PrimeNG choice, NSwag pipeline.
