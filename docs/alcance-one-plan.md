@@ -11,9 +11,29 @@
 - **Unified Order Management** — tenants manage both in-store and online orders from one system, with shared customers, inventory, and reporting.
 - **Support & Helpdesk** — tenant-facing support tickets and platform support tooling, with future customer-facing support channels.
 - **AI & Automation** — future/phase-based AI-assisted order taking through WhatsApp/Telegram/web chat, plus workflow automations for support, inventory, reporting, and notifications.
-- **Analytics & BI** — comprehensive dashboards for both tenant/vendor merchant users (their own stores/channels/staff) and platform/operator users (cross-tenant health/adoption/revenue), covering sales, orders, inventory, customers, payments, staff, support, and AI performance, with exports and scheduled reports.
+- **Analytics & BI** — comprehensive dashboards for tenant users (their own stores/channels/staff) and vendor/platform users (cross-tenant health/adoption/revenue), covering sales, orders, inventory, customers, payments, staff, support, and AI performance, with exports and scheduled reports.
 
 **Initial target user:** small retailers with intermittent connectivity, one or more registers, and a need for a simple online presence.
+
+## 1A. Terminology & Scope Boundaries
+
+Use these terms consistently in code, documentation, UI labels, and permissions:
+
+| Term | Meaning | Owns / Controls |
+|---|---|---|
+| **Vendor** | The platform owner/operator of Alcance One | Platform, plans/entitlements, global settings, tenant lifecycle, platform analytics, platform support tooling |
+| **Tenant** | A business/customer account on the platform | Stores, catalog, staff, customers, orders, storefront, POS operations, admin settings, tenant analytics |
+| **Store** | A physical or logical location inside a tenant | Local stock, registers, shifts, store-level settings |
+| **Tenant user** | Tenant owner, manager, cashier, or permitted staff member | Only the tenant they belong to, with explicitly granted permissions |
+| **Vendor user** | Platform operator or support/admin user | Vendor/platform scope only, with explicitly granted vendor permissions |
+
+A tenant has three product surfaces:
+
+1. **Storefront** — public, tenant-branded, SEO-friendly product browsing and ordering.
+2. **POS** — offline-capable PWA for in-store checkout.
+3. **Admin** — tenant dashboard for catalog, inventory, staff, orders, settings, and reports.
+
+The vendor has a separate platform-console concern. Vendor users must never be treated as tenant merchants, and tenant users must never inherit vendor/platform access automatically. See [ADR 0002](decisions/0002-tenant-vendor-boundaries.md).
 
 ## 2. Recommended Architecture
 
@@ -76,8 +96,8 @@
 ## 2C. Analytics & BI Architecture
 
 - **Analytics scopes:** 
-  - **Tenant/vendor merchant scope:** owners and permitted staff see analytics only for their tenant, with optional filters by store, channel, staff, category, and customer segment.
-  - **Platform/operator scope:** `PlatformSuperAdmin` sees cross-tenant platform analytics (signups, tenant health, plan mix, GMV/payment volume, support load, AI usage/cost) with tenant-level drill-down only where policy allows.
+  - **Tenant scope:** tenant owners and permitted tenant staff see analytics only for their tenant, with optional filters by store, channel, staff, category, and customer segment.
+  - **Vendor/platform scope:** vendor users with `platform.analytics.read` see cross-tenant platform analytics (signups, tenant health, plan mix, GMV/payment volume, support load, AI usage/cost) with tenant-level drill-down only where policy allows.
   - Platform analytics must never leak one tenant's private data to another tenant; use aggregated/pseudonymized data by default.
 - **Analytics module:** start as a core module with read models/materialized views and aggregation jobs; avoid heavy analytical queries directly on transactional tables. Move to a read replica or separate warehouse later only if query load or retention needs justify it.
 - **Metric domains:**
@@ -93,7 +113,7 @@
 - **Normalization:** standardize currency, timezone, tax treatment, order/payment statuses, and refund semantics before aggregating; keep immutable order/payment ledger events for reconciliation.
 - **Refresh strategy:** near-real-time for operational dashboards (queues/events/outbox), hourly/daily for heavy rollups; show data freshness indicators in UI.
 - **Delivery:** Angular admin dashboards with filters (date range, store, channel, category, staff, customer segment), drill-downs, CSV/XLSX/PDF exports, saved report definitions, and optional scheduled delivery via email/WhatsApp.
-- **Governance:** metric definitions are versioned and documented; financial analytics reconcile with payment ledger and order totals; permissions and plan entitlements gate tenant/vendor advanced reports/export/scheduling, while platform analytics is restricted to platform roles.
+- **Governance:** metric definitions are versioned and documented; financial analytics reconcile with payment ledger and order totals; permissions and plan entitlements gate tenant advanced reports/export/scheduling, while vendor/platform analytics is restricted to vendor roles.
 
 ## 3. Architecture Principles & Best Practices
 
@@ -152,26 +172,28 @@
 | Payments | Cash/manual in core; Payvessel/SafeHaven via payments microservice, webhooks, reconciliation | Phase 2/3 |
 | Storefront | Public catalog, product pages, online checkout/order capture | Phase 2/3 |
 | Platform Ops | Tenant impersonation, maintenance mode, global flags, announcements, suspend/unsuspend | Phase 4 |
-| Analytics & BI | Tenant/vendor + platform KPI dashboards, sales/inventory/customer/payment/staff/support/AI analytics, exports, saved/scheduled reports | Basic MVP; comprehensive Phase 4+ |
+| Analytics & BI | Tenant + vendor/platform KPI dashboards, sales/inventory/customer/payment/staff/support/AI analytics, exports, saved/scheduled reports | Basic MVP; comprehensive Phase 4+ |
 
 ## 5. Multi-Tenancy & Security Design
 
 - **Tenancy model:** shared PostgreSQL database with `TenantId` on tenant-owned tables; add global EF Core query filters to prevent cross-tenant leaks.
 - **Tenant resolution:** by subdomain/slug (`store.alcance.one` or `/s/{slug}`) for storefront; by authenticated user claims for admin/POS API.
-- **Roles (initial):** `PlatformSuperAdmin`, `TenantOwner`, `StoreManager`, `Cashier`.
+- **Roles (initial):**
+  - Vendor/platform: `PlatformSuperAdmin`.
+  - Tenant: `TenantOwner`, `StoreManager`, `Cashier`, plus custom tenant roles.
 - **Tenant management boundary:**
-  - `PlatformSuperAdmin` manages the platform and can create/suspend/configure tenants. This is a platform operator role, not a tenant/vendor role.
-  - `TenantOwner` (vendor/merchant owner) manages their own tenant: stores, branding/settings, users, roles/permissions, billing, in-store/online operations, and tenant-scoped analytics.
+  - `PlatformSuperAdmin` is a vendor/platform role. It manages the platform and can create/suspend/configure tenants. It is not a tenant role.
+  - `TenantOwner` is the tenant business owner. It manages their own tenant: stores, branding/settings, users, roles/permissions, billing, in-store/online operations, and tenant-scoped analytics.
   - `StoreManager`, `Cashier`, and other staff can manage resources only within explicitly granted permissions. They may be delegated tenant-management or analytics permissions (e.g., `tenant.settings.manage`, `users.manage`, `analytics.read`, `analytics.export`) by the owner, but they cannot access other tenants.
-  - `PlatformSuperAdmin` has separate platform-scoped analytics permissions (e.g., `platform.analytics.read`); tenant staff never inherit platform analytics access.
+  - `PlatformSuperAdmin` has separate vendor/platform-scoped analytics permissions (e.g., `platform.analytics.read`); tenant staff never inherit vendor/platform analytics access.
 - **Permissions:** use RBAC with granular permissions (e.g., `orders.read`, `orders.manage`, `orders.refund`, `catalog.read`, `catalog.manage`, `inventory.read`, `inventory.adjust`, `users.manage`, `roles.manage`, `tenant.settings.manage`, `storefront.customize`, `storefront.publish`, `support.manage`, `ai.configure`, `automation.manage`, `analytics.read`, `analytics.export`, `analytics.configure`, `platform.analytics.read`) so owners can delegate safely.
 - **Strict access control:**
   - Authorize on the server at API/application boundaries, not only by hiding UI controls.
   - Use policy-based authorization (`CanManageOrders`, `CanAdjustInventory`, `CanManageUsers`, `CanManageTenantSettings`) plus resource/tenant checks.
   - Default deny: no permission means no access; explicitly grant least privilege per role/user.
-  - Tenant isolation must be checked on every request and every query, including staff/vendor users of a tenant and all analytics queries/dashboards/exports.
+  - Tenant isolation must be checked on every request and every query, including all tenant staff users and all analytics queries/dashboards/exports.
   - Platform analytics uses separate policies and never exposes raw tenant/customer PII to tenant users or other tenants.
-  - Sensitive actions require explicit permissions: refunds/voids, price overrides, stock adjustments, user/role changes, storefront publish, payment settings, AI/automation configuration, any AI action that creates/modifies orders, analytics export/configuration, and platform analytics drill-down.
+  - Sensitive actions require explicit permissions: refunds/voids, price overrides, stock adjustments, user/role changes, storefront publish, payment settings, AI/automation configuration, any AI action that creates/modifies orders, analytics export/configuration, and vendor/platform analytics drill-down.
   - UI permissions mirror server permissions for good UX, but never serve as the security boundary.
 - **Auth:** ASP.NET Core Identity + JWT/cookie as appropriate; short-lived access tokens, refresh flow for SPA; device/register identity for POS.
 - **Auditability:** audit log for logins, permission/role changes, price changes, stock adjustments, refunds, voids, sync conflicts, storefront publishes, tenant-setting changes, AI actions/tool calls, and automation executions.
@@ -215,7 +237,7 @@
 alcance-one/
   AlcanceOne.sln
   src/
-    AlcanceOne.Web/                 # ASP.NET Core host: API, Razor Pages storefront, static SPA hosting
+    AlcanceOne.Web/                 # ASP.NET Core host: API, tenant Razor Pages storefront, static SPA hosting
     AlcanceOne.Domain/              # Entities, enums, value objects, domain rules
     AlcanceOne.Application/         # Use cases, DTO/contracts, validators, interfaces
     AlcanceOne.Infrastructure/      # EF Core, PostgreSQL, Identity, integrations, migrations
@@ -231,20 +253,24 @@ alcance-one/
     AlcanceOne.Media/               # Blob storage abstraction, uploads, thumbnails, CDN URLs
     AlcanceOne.Search/              # Search indexing/querying abstraction
   client/
-    pos-admin/                      # Angular workspace (PWA)
-      src/app/features/pos/
-      src/app/features/admin/
-      src/app/features/storefront-customization/  # theme, navigation, page content, preview/publish
-      src/app/features/support/     # tickets, messages, status
-      src/app/features/ai-automation/ # channel setup, bot persona, automations, logs
-      src/app/features/analytics/   # tenant/vendor dashboards, reports, exports, platform analytics shell
-      src/app/features/onboarding/  # signup, store setup, staff invites, import
-      src/app/features/billing/     # plans, invoices, payment methods, usage
-      src/app/features/notifications/
-      src/app/features/inventory-purchasing/
-      src/app/features/fulfillment-returns/
-      src/app/features/promotions-loyalty/
-      src/app/features/platform-ops/
+    pos-admin/                      # Angular PWA: tenant POS/admin + vendor/platform console
+      src/app/features/tenant/
+        pos/                        # offline checkout
+        admin/                      # stores, staff, settings
+        storefront-customization/   # theme, navigation, page content, preview/publish
+        support/                    # tickets, messages, status
+        ai-automation/              # channel setup, bot persona, automations, logs
+        analytics/                  # tenant dashboards, reports, exports
+        onboarding/                 # tenant setup, staff invites, import
+        billing/                    # subscription, invoices, payment methods, usage
+        notifications/
+        inventory-purchasing/
+        fulfillment-returns/
+        promotions-loyalty/
+      src/app/features/vendor/
+        platform-ops/               # tenant management, global settings, audit
+        analytics/                  # platform analytics
+        billing/                    # plans, entitlements, platform billing
       src/app/core/offline/         # Dexie, sync queue, connectivity
       src/app/core/api/             # NSwag-generated clients
       src/app/core/auth/            # permissions, policies, entitlement checks
@@ -390,8 +416,8 @@ alcance-one/
 - Support tickets/messages, internal assignment, status/priority, and customer support entry points.
 - AI/automation foundations: channel adapters, bot configuration, AI order taking pilot (WhatsApp/Telegram), escalation to staff, usage/cost tracking.
 - AI governance: prompt injection defenses, eval sets, accuracy metrics, human approval thresholds, model fallback, cost anomaly alerts.
-- Comprehensive tenant/vendor analytics: KPI dashboards, drill-downs, metric definitions, saved reports, CSV/XLSX/PDF exports, and scheduled delivery.
-- Platform/operator analytics: tenant health, plan mix, GMV/payment volume, support load, AI usage/cost, with policy-controlled drill-down.
+- Comprehensive tenant analytics: KPI dashboards, drill-downs, metric definitions, saved reports, CSV/XLSX/PDF exports, and scheduled delivery.
+- Vendor/platform analytics: tenant health, plan mix, GMV/payment volume, support load, AI usage/cost, with policy-controlled drill-down.
 - Supplier/purchasing workflows, stock transfers, cycle counts, and reorder automation.
 - Loyalty, store credit, gift cards, campaigns, and customer segments.
 - Platform ops tooling: tenant impersonation with audit, maintenance mode, global flags, announcements, suspend/unsuspend.
@@ -451,7 +477,7 @@ alcance-one/
 9. **Staff permission depth:** simple predefined roles, or fully configurable roles/permissions per tenant from the start?
 10. **AI/automation scope:** which channels first (WhatsApp, Telegram, web chat), and should bots only take orders with confirmation or also handle payments/refunds?
 11. **AI provider/model choice:** preferred LLM/provider, data residency/privacy constraints, and monthly budget/usage caps?
-12. **Analytics scope:** standard tenant/vendor dashboards only, custom report builder, platform analytics, scheduled reports, or all of these in phases?
+12. **Analytics scope:** standard tenant dashboards only, custom report builder, vendor/platform analytics, scheduled reports, or all of these in phases?
 13. **Analytics freshness/retention:** near-real-time vs hourly/daily rollups, and how much history must be retained?
 14. **Deployment target:** Azure, VPS/Docker, Render/Fly/Railway, or other?
 15. **Onboarding/import:** self-serve signup or sales-assisted onboarding? Which data must be importable from day one?
@@ -464,6 +490,7 @@ alcance-one/
 22. **Reliability targets:** acceptable RTO/RPO, uptime SLO, sync lag SLO, and payment reconciliation SLA?
 23. **Public API:** should tenants/partners get API keys/webhooks in MVP or later?
 24. **Accessibility/performance:** WCAG target, POS latency budget, storefront Core Web Vitals target, and supported devices?
+25. **Vendor console:** should vendor/platform operations stay as a separate area in the Angular admin PWA for now, or become a separate application later?
 
 ## 13. Additional Gaps & Next Planning Additions
 
@@ -471,6 +498,7 @@ This section captures items that were previously implied or missing entirely. Th
 
 ### 13.1 Foundation Additions
 
+- **Vendor/tenant boundary:** canonical terminology, separate scopes, separate permissions, and separate analytics boundaries as defined in ADR 0002.
 - **Tenant onboarding & provisioning:** signup, store setup, slug/domain, currency/timezone/tax, first admin/staff invites, register/device setup, seed catalog, bulk import, activation/suspension.
 - **Subscription billing lifecycle:** trials, invoices, upgrades/downgrades, overages, failed payments/dunning, cancellation/reactivation, billing history. Design early even if enforced later.
 - **Central notifications:** email/SMS/push/WhatsApp templates, user preferences, event routing, delivery logs, retries/backoff, fallback channels.

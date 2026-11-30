@@ -1,68 +1,509 @@
 # Alcance One
 
-Alcance One is a multi-tenant retail platform combining an offline-capable POS, admin dashboard, public storefronts, payments, AI-assisted order taking, support, and analytics.
+[![CI](https://github.com/HezekiahsDev/alcance-one/actions/workflows/ci.yml/badge.svg)](https://github.com/HezekiahsDev/alcance-one/actions/workflows/ci.yml)
 
-This repository is the **single public monorepo** for the project. See [ADR 0001](docs/decisions/0001-repo-strategy.md) for the repository strategy and [the full plan](docs/alcance-one-plan.md) for scope and roadmap.
+Alcance One is a multi-tenant retail platform for small businesses. It brings in-store POS, online ordering, storefronts, payments, staff management, analytics, support, and AI-assisted automation into one system.
+
+This repository is the **single public monorepo** for the project. The repository strategy is documented in [ADR 0001](docs/decisions/0001-repo-strategy.md), and the full product/technical plan is in [docs/alcance-one-plan.md](docs/alcance-one-plan.md).
+
+> **Status:** Pre-Phase 0 scaffold. The repository currently contains the solution structure, Angular PWA workspace, Docker development database, CI, and planning documents. Most product capabilities below are the target architecture and are not implemented yet.
+
+## Table of contents
+
+- [Vision](#vision)
+- [Domain terminology](#domain-terminology)
+- [Target capabilities](#target-capabilities)
+- [Architecture](#architecture)
+- [Repository layout](#repository-layout)
+- [Technology stack](#technology-stack)
+- [Prerequisites](#prerequisites)
+- [Local setup](#local-setup)
+- [Running the projects](#running-the-projects)
+- [Environment configuration](#environment-configuration)
+- [Testing and CI](#testing-and-ci)
+- [Offline POS design](#offline-pos-design)
+- [Security and tenancy](#security-and-tenancy)
+- [Current milestone](#current-milestone)
+- [Next steps](#next-steps)
+- [Documentation](#documentation)
+- [AI coding workflow](#ai-coding-workflow)
+- [Troubleshooting](#troubleshooting)
+- [License](#license)
+
+## Vision
+
+Alcance One is built for retailers that need:
+
+- A fast, offline-capable point of sale for in-store sales.
+- A unified admin dashboard for catalog, stock, staff, customers, orders, and reporting.
+- Public, customizable, SEO-friendly storefronts.
+- One order system for both in-store and online channels.
+- Payment integrations with Payvessel and SafeHaven through a dedicated payments service.
+- Optional AI-assisted order taking through WhatsApp, Telegram, and web chat.
+- Tenant analytics and vendor/platform analytics.
+- Strict role, permission, and plan-based access control.
+
+The initial architecture favors a **modular monolith** for the core platform, with separate deployable services where isolation is valuable: Payments and AI/Automation.
+
+## Domain terminology
+
+| Term | Meaning |
+|---|---|
+| **Vendor** | The platform owner/operator of Alcance One. Owns the platform, plans, global settings, tenant lifecycle, and platform analytics. |
+| **Tenant** | A business/customer account on the platform. Owns its stores, catalog, staff, customers, orders, storefront, POS operations, admin settings, and tenant analytics. |
+| **Store** | A physical or logical location inside a tenant. |
+| **Tenant user** | A tenant owner, manager, cashier, or permitted staff member. Access is limited to that tenant. |
+| **Vendor user** | A platform operator or support/admin user. Access is limited to vendor/platform scope. |
+
+A tenant has three product surfaces:
+
+1. **Storefront** — public, tenant-branded, SEO-friendly ordering site.
+2. **POS** — offline-capable PWA for in-store checkout.
+3. **Admin** — tenant dashboard for catalog, inventory, staff, orders, settings, and reports.
+
+The vendor has a separate platform-console concern for tenant management, plans, billing, global flags, platform analytics, and audit. See [ADR 0002](docs/decisions/0002-tenant-vendor-boundaries.md).
+
+## Target capabilities
+
+### Tenants
+
+Tenant owners and permitted tenant staff will be able to:
+
+- Manage stores, branding, domains/slugs, tax settings, and currency.
+- Manage products, categories, variants, pricing, and inventory.
+- Sell in-store through an offline-capable POS.
+- Manage online and in-store orders in one place.
+- Customize their public storefront with themes, content blocks, navigation, and SEO settings.
+- Configure staff roles and granular permissions.
+- View sales, inventory, customer, payment, staff, support, and AI analytics.
+- Manage support tickets and customer conversations.
+- Use promotions, loyalty, gift cards, returns, exchanges, and fulfillment workflows as later phases.
+
+### Vendor / platform operators
+
+Vendor platform administrators will be able to:
+
+- Create, suspend, and configure tenants.
+- Manage plans, entitlements, usage limits, and billing.
+- View cross-tenant platform analytics.
+- Manage global feature flags, announcements, and maintenance mode.
+- Investigate sync, payment, support, and AI issues with audit trails.
+
+## Architecture
+
+### High-level topology
+
+```text
+Tenant surfaces
+  ├── Angular POS + Admin PWA
+  └── Public Razor Pages storefront
+
+Vendor surface
+  └── Platform console area in the Angular admin PWA
+
+          |
+          v
+Core ASP.NET Core Web API
+  ├── Tenant scope: tenancy, identity, catalog, inventory, orders, tenant analytics
+  ├── Vendor scope: tenant management, plans, entitlements, billing, platform analytics
+  ├── Support, Notifications, Media, Search
+  └── PostgreSQL
+          |
+          ├── Payments microservice (Payvessel / SafeHaven)
+          └── AI & Automation microservice (WhatsApp / Telegram / web chat)
+```
+
+### Architectural principles
+
+- **Modular monolith first** for the core transactional system.
+- **Separate services** for payments and AI/automation because they have different security, scaling, webhook, provider, and reliability needs.
+- **Shared database with tenant isolation** using `TenantId` and EF Core global query filters.
+- **OpenAPI/NSwag-generated clients** to keep Angular DTOs aligned with the .NET API.
+- **Idempotency everywhere** for offline sales, payments, webhooks, bot messages, and background jobs.
+- **Short local ACID transactions** inside each service; no distributed transactions across services.
+- **Outbox/inbox pattern** for reliable cross-service communication.
+- **Server-side authorization** with RBAC, separate tenant/vendor scopes, and default deny.
+
+### Project responsibilities
+
+| Project | Responsibility | Current state |
+|---|---|---|
+| `AlcanceOne.Web` | Core API host, tenant Razor Pages storefront, POS/admin SPA hosting | Scaffolded |
+| `AlcanceOne.Domain` | Entities, value objects, domain rules, enums | Scaffolded |
+| `AlcanceOne.Application` | Use cases, contracts, validators, ports/interfaces | Scaffolded |
+| `AlcanceOne.Infrastructure` | EF Core, PostgreSQL, Identity, adapters | Scaffolded, no real integrations yet |
+| `AlcanceOne.Payments*` | Payments microservice, Payvessel/SafeHaven adapters, webhooks, reconciliation | Scaffolded |
+| `AlcanceOne.AIAutomation*` | Bot channels, LLM orchestration, automations | Scaffolded |
+| `AlcanceOne.Analytics` | Read models, rollups, exports, scheduled reports | Scaffolded |
+| `AlcanceOne.Billing` | Trials, invoices, plan changes, dunning | Scaffolded |
+| `AlcanceOne.Notifications` | Email/SMS/push/WhatsApp notification abstraction | Scaffolded |
+| `AlcanceOne.Media` | Blob storage, uploads, thumbnails, CDN URLs | Scaffolded |
+| `AlcanceOne.Search` | Search abstraction, filters, ranking | Scaffolded |
+| `client/pos-admin` | Angular PWA for tenant POS/admin and vendor platform console | Scaffolded with PWA + Dexie |
+| `tests/*` | Unit, integration, and analytics tests | Templates only |
 
 ## Repository layout
 
 ```text
 alcance-one/
-  src/
-    AlcanceOne.Web/                 # Core API + Razor Pages storefront + SPA hosting
-    AlcanceOne.Domain/              # Entities, value objects, domain rules
-    AlcanceOne.Application/         # Use cases, contracts, validators, interfaces
-    AlcanceOne.Infrastructure/      # EF Core, PostgreSQL, Identity, adapters
-    AlcanceOne.Payments*/           # Payments microservice
-    AlcanceOne.AIAutomation*/       # AI/Automation microservice
-    AlcanceOne.Analytics/           # Read models, rollups, exports
-    AlcanceOne.Billing/
-    AlcanceOne.Notifications/
-    AlcanceOne.Media/
-    AlcanceOne.Search/
+  .github/
+    workflows/
+      ci.yml                       # .NET and Angular CI
+  .config/                         # Local .NET tool manifests, when added
   client/
-    pos-admin/                      # Angular PWA (POS + Admin)
-  tests/
+    pos-admin/                     # Angular PWA
+      src/app/
+        core/
+          api/                     # Future generated API clients
+          auth/                    # Future permissions/policies/entitlement checks
+          offline/                 # Future Dexie DB, sync queue, connectivity
+        features/
+          tenant/
+            admin/
+            ai-automation/
+            analytics/
+            billing/
+            fulfillment-returns/
+            inventory-purchasing/
+            notifications/
+            onboarding/
+            pos/
+            promotions-loyalty/
+            storefront-customization/
+            support/
+          vendor/
+            analytics/
+            billing/
+            platform-ops/
+        shared/
+      public/
+        manifest.webmanifest
+        icons/
+      ngsw-config.json
   docs/
-  .github/workflows/ci.yml
+    alcance-one-plan.md
+    decisions/
+      0001-repo-strategy.md
+      0002-tenant-vendor-boundaries.md
+  src/
+    AlcanceOne.AIAutomation/
+    AlcanceOne.AIAutomation.Domain/
+    AlcanceOne.AIAutomation.Infrastructure/
+    AlcanceOne.Analytics/
+    AlcanceOne.Application/
+    AlcanceOne.Billing/
+    AlcanceOne.Domain/
+    AlcanceOne.Infrastructure/
+    AlcanceOne.Media/
+    AlcanceOne.Notifications/
+    AlcanceOne.Payments/
+    AlcanceOne.Payments.Domain/
+    AlcanceOne.Payments.Infrastructure/
+    AlcanceOne.Search/
+    AlcanceOne.Web/
+  tests/
+    AlcanceOne.Analytics.Tests/
+    AlcanceOne.Api.IntegrationTests/
+    AlcanceOne.Application.Tests/
+    AlcanceOne.Domain.Tests/
+  .editorconfig
+  .env.example
+  .gitignore
+  AlcanceOne.slnx
+  docker-compose.yml
+  global.json
+  README.md
 ```
+
+## Technology stack
+
+| Layer | Technology |
+|---|---|
+| Backend | ASP.NET Core Web API on .NET 10 |
+| Solution format | `AlcanceOne.slnx` |
+| Database | PostgreSQL 17 via Docker Compose |
+| ORM/data access | EF Core, planned for Phase 0 |
+| Core app | `AlcanceOne.Web` |
+| Payments | Dedicated ASP.NET Core microservice |
+| AI/Automation | Dedicated ASP.NET Core microservice |
+| Frontend | Angular 22 PWA |
+| Offline storage | Dexie.js / IndexedDB |
+| API contracts | OpenAPI + NSwag, planned for Phase 0 |
+| UI library | Angular Material or PrimeNG, decision pending |
+| CI | GitHub Actions |
+| Local infrastructure | Docker + Docker Compose |
 
 ## Prerequisites
 
-- .NET SDK 10.0+ (pinned via `global.json`)
-- Node.js 22+ and npm
-- Docker + Docker Compose
+Install these before working locally:
+
+- **.NET SDK 10.0+** — the repo pins a compatible SDK through `global.json`.
+- **Node.js 22+** and **npm 10+**.
+- **Docker** with Docker Compose.
+
+The environment used for the initial scaffold:
+
+| Tool | Version |
+|---|---|
+| .NET SDK | 10.0.115 |
+| Node.js | 22.22.3 |
+| npm | 10.9.8 |
+| Angular CLI | 22.3.0 |
+| Docker | 29.9.3 |
+| Docker Compose | v5.7.0 |
 
 ## Local setup
 
+### 1. Clone the repo
+
 ```bash
-# Start PostgreSQL
+git clone git@github.com:HezekiahsDev/alcance-one.git
+cd alcance-one
+```
+
+### 2. Configure local environment
+
+```bash
 cp .env.example .env
+```
+
+The defaults are for local development only. Do not use them in staging or production.
+
+### 3. Start PostgreSQL
+
+```bash
 docker compose up -d postgres
+```
 
-# Restore and build .NET solution
+Check that the database is healthy:
+
+```bash
+docker compose ps
+docker compose logs -f postgres
+```
+
+PostgreSQL is exposed on `localhost:5432` by default.
+
+### 4. Build and test the .NET solution
+
+```bash
 dotnet restore AlcanceOne.slnx
-dotnet build AlcanceOne.slnx
+dotnet build AlcanceOne.slnx -c Release
+dotnet test AlcanceOne.slnx -c Release --no-build
+```
 
-# Run tests
-dotnet test AlcanceOne.slnx
+### 5. Install and run the Angular app
 
-# Install Angular dependencies and run dev server
+```bash
 cd client/pos-admin
-npm install
+npm ci
 npm start
 ```
 
-The Angular dev server runs at `http://localhost:4200`. PostgreSQL is exposed on `localhost:5432` by default.
+The Angular dev server runs at `http://localhost:4200`.
 
-## Current phase
+Build the PWA for production:
 
-Pre-Phase 0 environment setup:
+```bash
+cd client/pos-admin
+npm run build
+```
+
+The output is written to `client/pos-admin/dist/pos-admin`.
+
+## Running the projects
+
+Run each service from the repository root in separate terminals:
+
+```bash
+# Core API
+dotnet run --project src/AlcanceOne.Web
+
+# Payments service
+dotnet run --project src/AlcanceOne.Payments
+
+# AI & Automation service
+dotnet run --project src/AlcanceOne.AIAutomation
+```
+
+Service ports are currently defined by the generated `launchSettings.json` files. Standardized local ports and dev proxy configuration will be added in Phase 0.
+
+## Environment configuration
+
+The repository tracks `.env.example`, not `.env`.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `POSTGRES_DB` | `alcance_one_dev` | Local database name |
+| `POSTGRES_USER` | `alcance_one` | Local database user |
+| `POSTGRES_PASSWORD` | `dev-password` | Local-only database password |
+| `POSTGRES_PORT` | `5432` | Host port for PostgreSQL |
+| `ConnectionStrings__Default` | local connection string | Example .NET connection string |
+
+Current rule: **never commit secrets**. Use `.env`, `appsettings.Local.json`, environment variables, or a secret manager for anything sensitive.
+
+## Testing and CI
+
+### .NET
+
+```bash
+dotnet test AlcanceOne.slnx
+```
+
+Current test projects:
+
+- `AlcanceOne.Domain.Tests`
+- `AlcanceOne.Application.Tests`
+- `AlcanceOne.Api.IntegrationTests`
+- `AlcanceOne.Analytics.Tests`
+
+### Angular
+
+```bash
+cd client/pos-admin
+npm test
+npm run build
+```
+
+### CI
+
+The workflow in `.github/workflows/ci.yml` runs on pushes to `main` and pull requests:
+
+- .NET restore, build, and tests using `global.json`.
+- Angular dependency install with `npm ci` and production build.
+
+## Offline POS design
+
+The POS is designed to continue selling when the network is unavailable.
+
+1. The Angular PWA stores a POS snapshot in IndexedDB using Dexie.js.
+2. A completed sale is written locally as `PendingSync` with a client-generated `clientSaleId`.
+3. A receipt is produced immediately from local data.
+4. Connectivity returns, and the queue posts to the core API.
+5. The API deduplicates by `clientSaleId`, applies stock movements, and records conflicts.
+6. The client marks the sale as `Synced`, `Conflict`, or `Failed`.
+
+Checkout is never blocked because stock data was stale. Negative stock and price discrepancies are flagged for reconciliation.
+
+## Security and tenancy
+
+The target security model includes:
+
+- Tenant-scoped data with `TenantId` on tenant-owned tables.
+- EF Core global query filters plus application-level tenant checks.
+- Vendor role: `PlatformSuperAdmin`; tenant roles: `TenantOwner`, `StoreManager`, `Cashier`, plus custom tenant roles.
+- Separate vendor and tenant scopes; neither scope inherits permissions from the other.
+- Granular permissions such as `orders.read`, `orders.refund`, `inventory.adjust`, `storefront.publish`, `analytics.export`, and `platform.analytics.read`.
+- Default-deny server-side authorization.
+- Explicit permissions for sensitive actions: refunds, voids, price overrides, stock adjustments, role changes, payment settings, AI actions, and analytics exports.
+- Webhook signature verification for payments, bots, and external providers.
+- Audit logs for logins, permission changes, financial actions, AI actions, and tenant settings.
+
+## Current milestone
+
+Pre-Phase 0 setup is complete:
 
 - [x] Public monorepo decision
-- [x] .NET solution skeleton with modular projects
-- [x] Angular PWA workspace with Dexie.js
-- [x] Docker Compose PostgreSQL
-- [x] CI workflow
+- [x] GitHub repo created and pushed
+- [x] .NET 10 solution skeleton with modular projects
+- [x] Angular 22 PWA workspace
+- [x] PWA service worker assets
+- [x] Dexie.js installed
+- [x] Docker Compose PostgreSQL 17
+- [x] GitHub Actions CI
+- [x] Root `.gitignore`, `.editorconfig`, and `global.json`
 - [x] Architecture plan and ADR
-- [ ] Phase 0 implementation begins after this setup is verified
+- [x] .NET build and tests verified
+- [x] Angular production build verified
+- [x] Docker Compose config verified
+
+## Next steps
+
+Phase 0 will focus on turning the scaffold into a working foundation:
+
+- Add EF Core, Identity, PostgreSQL provider, and initial migrations.
+- Implement tenant resolution and tenant-scoped query filters.
+- Add base domain entities and application use-case structure.
+- Define core API contracts and generate Angular clients with NSwag.
+- Add local API-to-Angular proxy configuration.
+- Add authentication shell and permission/entitlement abstractions.
+- Host the Angular build from `AlcanceOne.Web/wwwroot`.
+- Add Razor Pages storefront skeleton.
+- Add structured logging, health checks, and correlation IDs.
+- Add initial integration tests for tenancy and authentication.
+
+## Documentation
+
+- [Full project plan](docs/alcance-one-plan.md)
+- [ADR 0001 — Repository strategy](docs/decisions/0001-repo-strategy.md)
+- [ADR 0002 — Tenant and vendor boundaries](docs/decisions/0002-tenant-vendor-boundaries.md)
+- [CI workflow](.github/workflows/ci.yml)
+- [Environment example](.env.example)
+
+## AI coding workflow
+
+This repository includes project-local OpenCode configuration so AI assistants and human contributors use the same ground rules.
+
+| File | Purpose |
+|---|---|
+| `AGENTS.md` | Root ground rules loaded for all work |
+| `src/AGENTS.md` | Backend-specific rules |
+| `client/AGENTS.md` | Angular PWA-specific rules |
+| `docs/AGENTS.md` | Planning and ADR rules |
+| `.opencode/skills/alcance-one-conventions/SKILL.md` | Reusable change/review checklist |
+| `.opencode/agents/alcance-one.md` | Default project coding agent |
+| `opencode.jsonc` | Selects the default agent and asks before risky commands |
+
+OpenCode uses the `alcance-one` agent by default in this project. To load the checklist manually in a prompt, mention `@alcance-one-conventions`.
+
+The rules cover module boundaries, tenant/platform isolation, server-side authorization, entitlements, offline POS idempotency, secrets, documentation updates, and verification commands.
+
+## Troubleshooting
+
+### Docker port 5432 is already in use
+
+Change `POSTGRES_PORT` in `.env`:
+
+```env
+POSTGRES_PORT=5433
+```
+
+Then restart PostgreSQL:
+
+```bash
+docker compose down
+docker compose up -d postgres
+```
+
+### Wrong .NET SDK is selected
+
+Check the active SDK:
+
+```bash
+dotnet --version
+```
+
+The repo uses `global.json` with `rollForward: latestFeature`. Install a compatible .NET 10 SDK if needed.
+
+### Angular dependencies or build fail
+
+Use the lock file and the expected Node version:
+
+```bash
+cd client/pos-admin
+rm -rf node_modules
+npm ci
+npm run build
+```
+
+### Docker Compose environment looks wrong
+
+Validate the Compose file:
+
+```bash
+docker compose config
+```
+
+## License
+
+The repository is public, but no explicit `LICENSE` file has been added yet. Public visibility does not by itself grant a software license. Add a license before accepting external contributions or publishing releases.

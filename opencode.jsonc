@@ -1,0 +1,51 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "alcance-one",
+  "permissions": [
+    {
+      "action": "shell",
+      "resource": "git push *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git reset --hard*",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git clean -fd*",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "rm -rf *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "docker compose down*",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "dotnet ef database drop*",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "dotnet ef database update*",
+      "effect": "ask"
+    }
+  ],
+  "watcher": {
+    "ignore": [
+      "**/bin/**",
+      "**/obj/**",
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/.angular/**",
+      "**/TestResults/**"
+    ]
+  }
+}
