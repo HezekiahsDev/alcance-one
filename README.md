@@ -6,7 +6,7 @@ Alcance One is a multi-tenant retail platform for small businesses. It brings in
 
 This repository is the **single public monorepo** for the project. The repository strategy is documented in [ADR 0001](docs/decisions/0001-repo-strategy.md), and the full product/technical plan is in [docs/alcance-one-plan.md](docs/alcance-one-plan.md).
 
-> **Status:** Pre-Phase 0 scaffold. The repository currently contains the solution structure, Angular PWA workspace, Docker development database, CI, and planning documents. Most product capabilities below are the target architecture and are not implemented yet.
+> **Status:** Phase 0 foundation implemented. The modular monolith backend (ASP.NET Core + EF Core + PostgreSQL), Angular PWA workspace, Docker development database, and CI are in place. Phase 0 delivers authentication, tenant/vendor RBAC, the foundation API, and integration tests. Remaining product capabilities below are the target roadmap and are not implemented yet.
 
 ## Table of contents
 
@@ -253,13 +253,13 @@ alcance-one/
 | Backend | ASP.NET Core Web API on .NET 10 |
 | Solution format | `AlcanceOne.slnx` |
 | Database | PostgreSQL 17 via Docker Compose |
-| ORM/data access | EF Core, planned for Phase 0 |
-| Core app | `AlcanceOne.Web` |
+| ORM/data access | EF Core + Npgsql (PostgreSQL) |
+| Core app | `AlcanceOne.Web` (minimal API endpoints + Razor Pages storefront skeleton) |
 | Payments | Dedicated ASP.NET Core microservice |
 | AI/Automation | Dedicated ASP.NET Core microservice |
 | Frontend | Angular 22 PWA |
 | Offline storage | Dexie.js / IndexedDB |
-| API contracts | OpenAPI + NSwag, planned for Phase 0 |
+| API contracts | OpenAPI |
 | UI library | Angular Material or PrimeNG, decision pending |
 | CI | GitHub Actions |
 | Local infrastructure | Docker + Docker Compose |
@@ -432,39 +432,44 @@ The target security model includes:
 
 ## Current milestone
 
-Pre-Phase 0 setup is complete:
+Phase 0 foundation is implemented and verified:
 
 - [x] Public monorepo decision
 - [x] GitHub repo created and pushed
-- [x] .NET 10 solution skeleton with modular projects
-- [x] Angular 22 PWA workspace
-- [x] PWA service worker assets
-- [x] Dexie.js installed
+- [x] .NET 10 modular-monolith solution (`AlcanceOne.slnx`)
+- [x] Angular 22 PWA workspace with Dexie.js offline storage
 - [x] Docker Compose PostgreSQL 17
-- [x] GitHub Actions CI
-- [x] Root `.gitignore`, `.editorconfig`, and `global.json`
-- [x] Architecture plan and ADRs
-- [x] Tenant/vendor boundary and ADR 0002
+- [x] GitHub Actions CI (PostgreSQL service + .NET tests + Angular build)
+- [x] Root `.gitignore`, `.editorconfig`, `global.json`, `.env.example`
+- [x] Architecture plan and ADRs (0001 repo strategy, 0002 tenant/vendor boundaries, 0003 Phase 0 decisions)
 - [x] OpenCode `AGENTS.md`, skill, and project agent
 - [x] Phase 0 internal folder scaffold
-- [x] .NET build and tests verified
+- [x] EF Core + Identity + Npgsql with `InitialFoundation` migration
+- [x] Domain entities/rules: base entities, `UserScope`, `TenantStatus`, `PermissionScope`, `SlugRules`, `Tenant`, `Store`, `Permission`, `RolePermission`, `RefreshToken`, `UserStatus`, `AuditLog`
+- [x] Application contracts: tenancy (`ITenantContext`, `ITenantResolver`), auth DTOs, identity token/audit interfaces, `PermissionConstants`, `AuthorizationPolicies`, `ClaimConstants`, `IPermissionService`
+- [x] Infrastructure: `ApplicationUser`/`ApplicationRole`, `JwtOptions`, `TenantContext`, `StaticTenantContext`, `AppDbContext` (tenant query filters, soft-delete timestamps), EF configurations, factory, `TenantResolver`, `PermissionService` (server-side DB resolution, 5-minute cache), `AuditService`, `JwtTokenService`, `RefreshTokenService` (hashed, rotated, revocable, family reuse detection), `PermissionSeeder`, `IdentitySeeder`, `DatabaseInitializer`
+- [x] Web host: JWT bearer auth, tenant resolution middleware (after auth, before authorization), default-deny fallback policy, tenant/vendor policies and handlers
+- [x] API endpoints: `/health`, `/api/auth/*` (login, me, refresh), `/api/tenant/stores`, `/api/vendor/tenants`
+- [x] Pinned local `dotnet-ef` 10.0.15 (`.config/dotnet-tools.json`)
+- [x] Integration tests: Docker PostgreSQL fixture (dedicated DB per run) covering migration/seed, login scopes, `/api/auth/me`, refresh rotation + family revocation, tenant store isolation, cashier/vendor denial, vendor/tenant separation, storefront slug/host resolution
+- [x] .NET build and tests verified (50 tests passing)
 - [x] Angular production build verified
 - [x] Docker Compose config verified
 
 ## Next steps
 
-Phase 0 will focus on turning the scaffold into a working foundation:
+Remaining roadmap capabilities (not implemented yet):
 
-- Add EF Core, Identity, PostgreSQL provider, and initial migrations.
-- Implement tenant resolution and tenant-scoped query filters.
-- Add base domain entities and application use-case structure.
-- Define core API contracts and generate Angular clients with NSwag.
-- Add local API-to-Angular proxy configuration.
-- Add authentication shell and permission/entitlement abstractions.
-- Host the Angular build from `AlcanceOne.Web/wwwroot`.
-- Add Razor Pages storefront skeleton.
-- Add structured logging, health checks, and correlation IDs.
-- Add initial integration tests for tenancy and authentication.
+- Razor Pages storefront under `src/AlcanceOne.Web`
+- Angular tenant admin UI under `client/pos-admin/src/app/features/tenant`
+- Angular vendor console under `client/pos-admin/src/app/features/vendor`
+- Offline-capable POS with pending sale queue and background sync
+- Payments microservice (Payvessel, SafeHaven)
+- AI/Automation service with WhatsApp/Telegram/web bots
+- Demo seed data (opt-in via `Seed:DemoData=true`)
+- Custom tenant roles beyond seeded base roles
+- Entitlements/tiers and `IEntitlementService`
+- OpenAPI client generation for Angular
 
 ## Documentation
 

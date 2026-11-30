@@ -18,7 +18,7 @@ public class TenantTests
 
     [Theory]
     [InlineData("")]
-    [InlineData("Invalid Slug")]
+    [InlineData("a--b")]
     [InlineData("-starts-with-hyphen")]
     [InlineData("ends-with-hyphen-")]
     public void Create_RejectsInvalidSlug(string slug)

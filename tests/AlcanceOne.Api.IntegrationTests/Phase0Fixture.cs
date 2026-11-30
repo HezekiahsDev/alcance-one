@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using AlcanceOne.Application.Auth;
 using AlcanceOne.Application.Authorization;
 using AlcanceOne.Domain.Common;
@@ -7,6 +8,7 @@ using AlcanceOne.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -55,7 +57,19 @@ public sealed class Phase0Fixture : IAsyncLifetime
             await command.ExecuteNonQueryAsync();
         }
 
-        _factory = new TestAppFactory(ConnectionString);
+        // WebApplicationFactory configures WebApplication.CreateBuilder, whose
+        // Configuration is built before ConfigureWebHost runs, so in-memory
+        // config added via ConfigureAppConfiguration does not reach Program.cs.
+        // Environment variables are a configuration source read by CreateBuilder,
+        // so they reliably override appsettings.json for the test host.
+        Environment.SetEnvironmentVariable("ConnectionStrings__Default", ConnectionString);
+        Environment.SetEnvironmentVariable("Jwt__Key", "integration-test-only-key-change-me-1234567890");
+        Environment.SetEnvironmentVariable("Jwt__Issuer", "AlcanceOne.Tests");
+        Environment.SetEnvironmentVariable("Jwt__Audience", "AlcanceOne.Tests.Client");
+        Environment.SetEnvironmentVariable("Database__AutoMigrate", "true");
+        Environment.SetEnvironmentVariable("Seed__DemoData", "false");
+
+        _factory = new TestAppFactory();
         var services = _factory.Services;
         Data = await SeedTestDataAsync(services);
     }
@@ -191,28 +205,9 @@ public sealed class Phase0Fixture : IAsyncLifetime
 
     private sealed class TestAppFactory : WebApplicationFactory<Program>
     {
-        private readonly string _connectionString;
-
-        public TestAppFactory(string connectionString)
-        {
-            _connectionString = connectionString;
-        }
-
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Development");
-            builder.ConfigureAppConfiguration((_, configuration) =>
-            {
-                configuration.AddInMemoryCollection(new Dictionary<string, string?>
-                {
-                    ["ConnectionStrings:Default"] = _connectionString,
-                    ["Jwt:Key"] = "integration-test-only-key-change-me-1234567890",
-                    ["Jwt:Issuer"] = "AlcanceOne.Tests",
-                    ["Jwt:Audience"] = "AlcanceOne.Tests.Client",
-                    ["Database:AutoMigrate"] = "true",
-                    ["Seed:DemoData"] = "false"
-                });
-            });
         }
     }
 }

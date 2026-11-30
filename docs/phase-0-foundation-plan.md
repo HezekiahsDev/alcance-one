@@ -1,5 +1,7 @@
 # Phase 0 Foundation Implementation Plan
 
+> **Status: Complete.** Phase 0 foundation is implemented and verified (see the exit criteria below, all of which now pass). The implementation lives in `src/AlcanceOne.{Domain,Application,Infrastructure,Web}` and `tests/AlcanceOne.Api.IntegrationTests`. Remaining product capabilities are tracked in the README "Next steps" section.
+
 This document turns the Phase 0 section of [the main plan](alcance-one-plan.md) into a concrete implementation sequence. It covers the working foundation only: persistence, Identity, tenancy, authorization, seed data, migrations, and the first API surface.
 
 It does **not** implement catalog, POS, storefront, payments, AI, billing workflows, or full admin features yet.
