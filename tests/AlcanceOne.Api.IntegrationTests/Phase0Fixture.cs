@@ -71,6 +71,8 @@ public sealed class Phase0Fixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("Jwt__Audience", "AlcanceOne.Tests.Client");
         Environment.SetEnvironmentVariable("Database__AutoMigrate", "true");
         Environment.SetEnvironmentVariable("Seed__DemoData", "false");
+        // Overrides the Development root ("localhost") so storefront host tests use example.test.
+        Environment.SetEnvironmentVariable("Storefront__RootDomains__0", "example.test");
 
         _factory = new TestAppFactory();
         var services = _factory.Services;

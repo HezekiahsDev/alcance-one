@@ -74,6 +74,7 @@ builder.Services
     });
 
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
+builder.Services.Configure<StorefrontOptions>(builder.Configuration.GetSection(StorefrontOptions.SectionName));
 builder.Services.AddMemoryCache();
 builder.Services.AddAuthRateLimiting(builder.Configuration);
 

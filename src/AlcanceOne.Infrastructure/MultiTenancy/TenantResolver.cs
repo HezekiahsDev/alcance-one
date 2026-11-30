@@ -1,20 +1,25 @@
-using System.Net;
 using System.Security.Claims;
 using AlcanceOne.Application.Authorization;
 using AlcanceOne.Application.MultiTenancy;
 using AlcanceOne.Domain.Common;
 using AlcanceOne.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace AlcanceOne.Infrastructure.MultiTenancy;
 
 public sealed class TenantResolver : ITenantResolver
 {
-    private readonly AppDbContext _dbContext;
+    private static readonly HashSet<string> ReservedLabels =
+        new(StringComparer.Ordinal) { "www", "app", "api", "admin" };
 
-    public TenantResolver(AppDbContext dbContext)
+    private readonly AppDbContext _dbContext;
+    private readonly StorefrontOptions _storefrontOptions;
+
+    public TenantResolver(AppDbContext dbContext, IOptions<StorefrontOptions> storefrontOptions)
     {
         _dbContext = dbContext;
+        _storefrontOptions = storefrontOptions.Value;
     }
 
     public async Task<TenantResolutionResult> ResolveAsync(
@@ -119,7 +124,7 @@ public sealed class TenantResolver : ITenantResolver
             : TenantResolutionResult.ForStorefront(tenantId.Value);
     }
 
-    private static string? ExtractStorefrontSlug(string? host, string? path)
+    private string? ExtractStorefrontSlug(string? host, string? path)
     {
         if (!string.IsNullOrWhiteSpace(path))
         {
@@ -132,23 +137,53 @@ public sealed class TenantResolver : ITenantResolver
             }
         }
 
+        return ExtractSlugFromHost(host);
+    }
+
+    /// <summary>
+    /// Resolves only <c>{slug}.{root}</c> for a configured root domain. Bare roots, nested
+    /// subdomains, unconfigured or lookalike domains, IPs, and reserved labels give null.
+    /// </summary>
+    private string? ExtractSlugFromHost(string? host)
+    {
         if (string.IsNullOrWhiteSpace(host))
         {
             return null;
         }
 
-        var hostName = host.Split(':')[0].Trim().ToLowerInvariant();
+        var hostName = host.Trim().TrimEnd('.').ToLowerInvariant();
 
-        if (hostName == "localhost" || IPAddress.TryParse(hostName, out _))
+        // Strip a port ("name:8080"); IPv6 literals contain several colons and never
+        // match a root domain anyway.
+        if (hostName.Count(character => character == ':') == 1)
         {
-            return null;
+            hostName = hostName[..hostName.IndexOf(':')];
         }
 
-        var firstLabel = hostName.Split('.')[0];
+        // Longest root first, so "a.shop.example.com" matches "shop.example.com"
+        // rather than being rejected as nested under "example.com".
+        var roots = _storefrontOptions.RootDomains
+            .Select(root => root.Trim().Trim('.').ToLowerInvariant())
+            .Where(root => root.Length > 0)
+            .OrderByDescending(root => root.Length);
 
-        return firstLabel is "www" or "app" or "api" or "admin"
-            ? null
-            : TryNormalizeSlug(firstLabel);
+        foreach (var root in roots)
+        {
+            var suffix = "." + root;
+
+            if (!hostName.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var label = hostName[..^suffix.Length];
+
+            return label.Length == 0 || label.Contains('.') || ReservedLabels.Contains(label)
+                ? null
+                : TryNormalizeSlug(label);
+        }
+
+        return null;
     }
 
     private static string? TryNormalizeSlug(string value)
