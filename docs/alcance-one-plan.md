@@ -381,13 +381,15 @@ Detailed implementation sequence: [Phase 0 Foundation Implementation Plan](phase
 
 ### Phase 1 — Admin & Catalog MVP (2–3 weeks)
 
+Implementation sequence: [Phase 1 implementation plan](phase-1-admin-catalog-plan.md). Decisions: [ADR 0007](decisions/0007-phase-1-decisions.md).
+
 - Store/user/role management.
 - Product/category/variant CRUD, pricing, basic inventory.
 - API contracts + generated Angular client.
 - Tenant onboarding/provisioning wizard and staff invite flow.
 - Media/blob storage abstraction, image upload, and storage quota hooks.
 - Core tax/currency/timezone/locale settings and basic invoice numbering.
-- Bulk import/export foundation for products and customers.
+- Bulk import/export foundation for products. Customer import moves to Phase 2 with the `Customer` entity ([ADR 0007](decisions/0007-phase-1-decisions.md)).
 - Notification foundation: templates, preferences, delivery log, email first.
 
 **Exit criteria:** store owner can onboard a tenant, configure catalog/stock/tax settings, invite staff, upload media, import products, and receive basic system notifications.
@@ -504,6 +506,13 @@ Detailed implementation sequence: [Phase 0 Foundation Implementation Plan](phase
 23. **Public API:** should tenants/partners get API keys/webhooks in MVP or later?
 24. **Accessibility/performance:** WCAG target, POS latency budget, storefront Core Web Vitals target, and supported devices?
 25. **Vendor console:** should vendor/platform operations stay as a separate area in the Angular admin PWA for now, or become a separate application later?
+
+**Resolved for Phase 1 ([ADR 0007](decisions/0007-phase-1-decisions.md)):**
+- 2: multi-store from day one, with tenant-wide prices, per-store stock, and one currency per tenant.
+- 9: base roles only.
+- 14 and 20, in part: provider-neutral S3-compatible storage and SMTP email; email is the only channel in Phase 1.
+- 15: vendor-created tenants with an owner invite; no self-serve signup yet.
+- 17: country presets (NG, GH, KE, ZA, US, GB), pre-selected from the browser, all fields editable.
 
 **Resolved:** buyer accounts and customer management. Customers are tenant-owned buyer records, with optional accounts (password, one-time code, Google, Apple), separate per tenant, and managed by staff through `customers.*` permissions. See [ADR 0006](decisions/0006-storefront-customers-and-buyer-accounts.md).
 
