@@ -11,7 +11,8 @@ These are the repository ground rules. Follow them for every implementation, ref
 ## Terminology
 
 - **Vendor** means the platform owner/operator of Alcance One, not a merchant.
-- **Tenant** means a business/customer account using the platform.
+- **Tenant** means a business account (subscriber) using the platform. Do not call a tenant a "customer".
+- **Customer** means a tenant's buyer. Customers are tenant-owned records with optional sign-in on a separate auth scheme, never staff users (`ApplicationUser`). See `docs/decisions/0006-storefront-customers-and-buyer-accounts.md`.
 - A tenant has three product surfaces: **storefront**, **POS**, and **admin**.
 - A **store** is a physical or logical location inside a tenant.
 - Vendor users and tenant users are separate scopes. Neither inherits the other's permissions automatically.
