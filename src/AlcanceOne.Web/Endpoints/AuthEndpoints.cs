@@ -6,8 +6,10 @@ using AlcanceOne.Application.MultiTenancy;
 using AlcanceOne.Domain.Common;
 using AlcanceOne.Infrastructure.Identity;
 using AlcanceOne.Infrastructure.Persistence;
+using AlcanceOne.Web.Auth;
 using AlcanceOne.Web.RateLimiting;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -20,7 +22,7 @@ public static class AuthEndpoints
         var group = endpoints.MapGroup("/api/auth")
             .WithTags("Auth");
 
-        group.MapPost("/login", async (
+        group.MapPost("/login", async Task<Results<Ok<LoginResponse>, UnauthorizedHttpResult>> (
             LoginRequest request,
             SignInManager<ApplicationUser> signInManager,
             IdentityLookup identityLookup,
@@ -42,13 +44,13 @@ public static class AuthEndpoints
                 loggerFactory.CreateLogger(nameof(AuthEndpoints))
                     .LogWarning("Login failed for unknown account from {RemoteIp}.",
                         httpContext.Connection.RemoteIpAddress);
-                return Results.Unauthorized();
+                return TypedResults.Unauthorized();
             }
 
             if (user.Status != AlcanceOne.Domain.Identity.UserStatus.Active)
             {
                 await WriteLoginFailureAsync(auditService, user, "inactive", cancellationToken);
-                return Results.Unauthorized();
+                return TypedResults.Unauthorized();
             }
 
             // lockoutOnFailure counts failures and locks the account after
@@ -67,14 +69,14 @@ public static class AuthEndpoints
                     user,
                     passwordCheck.IsLockedOut ? "locked_out" : "invalid_password",
                     cancellationToken);
-                return Results.Unauthorized();
+                return TypedResults.Unauthorized();
             }
 
             // Checked after the password so failures still count toward lockout.
             if (!await HasActiveScopeAsync(dbContext, user, cancellationToken))
             {
                 await WriteLoginFailureAsync(auditService, user, "tenant_inactive", cancellationToken);
-                return Results.Unauthorized();
+                return TypedResults.Unauthorized();
             }
 
             var roles = await GetRoleNamesAsync(identityLookup, user, cancellationToken);
@@ -97,11 +99,10 @@ public static class AuthEndpoints
                     new { email = user.Email }),
                 cancellationToken);
 
+            RefreshTokenCookie.Set(httpContext.Response, refreshToken.Token, refreshToken.ExpiresAtUtc);
+
             var response = new LoginResponse(
-                new TokenPair(
-                    accessToken,
-                    refreshToken.Token,
-                    accessTokenService.GetAccessTokenExpiry()),
+                new AccessTokenResponse(accessToken, accessTokenService.GetAccessTokenExpiry()),
                 new UserInfo(
                     user.Id,
                     user.Email ?? user.UserName ?? email,
@@ -110,14 +111,14 @@ public static class AuthEndpoints
                     user.TenantId,
                     roles));
 
-            return Results.Ok(response);
+            return TypedResults.Ok(response);
         })
         .AllowAnonymous()
         .RequireRateLimiting(AuthRateLimiting.PolicyName)
+        .Produces(StatusCodes.Status401Unauthorized)
         .WithName("Login");
 
-        group.MapPost("/refresh", async (
-            RefreshRequest request,
+        group.MapPost("/refresh", async Task<Results<Ok<AccessTokenResponse>, UnauthorizedHttpResult>> (
             IRefreshTokenService refreshTokenService,
             IAccessTokenService accessTokenService,
             IdentityLookup identityLookup,
@@ -126,10 +127,17 @@ public static class AuthEndpoints
             HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
+            var presentedToken = RefreshTokenCookie.Read(httpContext.Request);
+
+            if (presentedToken is null)
+            {
+                return TypedResults.Unauthorized();
+            }
+
             try
             {
                 var rotation = await refreshTokenService.RotateAsync(
-                    request.RefreshToken,
+                    presentedToken,
                     httpContext.Connection.RemoteIpAddress?.ToString(),
                     cancellationToken);
 
@@ -141,7 +149,8 @@ public static class AuthEndpoints
                 {
                     // The rotated token is never returned; revoke it so the session ends here.
                     await refreshTokenService.RevokeAsync(rotation.Token.Token, cancellationToken);
-                    return Results.Unauthorized();
+                    RefreshTokenCookie.Clear(httpContext.Response);
+                    return TypedResults.Unauthorized();
                 }
 
                 var roles = await GetRoleNamesAsync(identityLookup, user, cancellationToken);
@@ -158,28 +167,37 @@ public static class AuthEndpoints
                         new { email = user.Email }),
                     cancellationToken);
 
-                return Results.Ok(new TokenPair(
+                RefreshTokenCookie.Set(httpContext.Response, rotation.Token.Token, rotation.Token.ExpiresAtUtc);
+
+                return TypedResults.Ok(new AccessTokenResponse(
                     accessToken,
-                    rotation.Token.Token,
                     accessTokenService.GetAccessTokenExpiry()));
             }
             catch (UnauthorizedAccessException)
             {
-                return Results.Unauthorized();
+                // Invalid, expired or reused token: drop the cookie so the client stops retrying.
+                RefreshTokenCookie.Clear(httpContext.Response);
+                return TypedResults.Unauthorized();
             }
         })
         .AllowAnonymous()
         .RequireRateLimiting(AuthRateLimiting.PolicyName)
+        .Produces(StatusCodes.Status401Unauthorized)
         .WithName("RefreshToken");
 
-        group.MapPost("/logout", async (
-            RefreshRequest request,
+        group.MapPost("/logout", async Task<NoContent> (
             IRefreshTokenService refreshTokenService,
             IAuditService auditService,
             ITenantContext tenantContext,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
-            await refreshTokenService.RevokeAsync(request.RefreshToken, cancellationToken);
+            if (RefreshTokenCookie.Read(httpContext.Request) is { } presentedToken)
+            {
+                await refreshTokenService.RevokeAsync(presentedToken, cancellationToken);
+            }
+
+            RefreshTokenCookie.Clear(httpContext.Response);
 
             if (tenantContext.Scope != AlcanceOne.Domain.Common.UserScope.None &&
                 tenantContext.UserId.HasValue)
@@ -195,12 +213,13 @@ public static class AuthEndpoints
                     cancellationToken);
             }
 
-            return Results.NoContent();
+            return TypedResults.NoContent();
         })
         .RequireAuthorization()
+        .Produces(StatusCodes.Status401Unauthorized)
         .WithName("Logout");
 
-        group.MapGet("/me", async (
+        group.MapGet("/me", async Task<Results<Ok<CurrentUserResponse>, UnauthorizedHttpResult>> (
             ClaimsPrincipal principal,
             IPermissionService permissionService,
             ITenantContext tenantContext,
@@ -208,7 +227,7 @@ public static class AuthEndpoints
         {
             if (tenantContext.UserId is null)
             {
-                return Results.Unauthorized();
+                return TypedResults.Unauthorized();
             }
 
             var permissions = (await permissionService.GetPermissionsAsync(
@@ -222,7 +241,7 @@ public static class AuthEndpoints
                 .OrderBy(role => role)
                 .ToArray();
 
-            return Results.Ok(new CurrentUserResponse(
+            return TypedResults.Ok(new CurrentUserResponse(
                 tenantContext.UserId.Value,
                 principal.FindFirstValue(ClaimTypes.Email) ?? string.Empty,
                 principal.FindFirstValue("name") ?? string.Empty,
@@ -232,6 +251,7 @@ public static class AuthEndpoints
                 permissions));
         })
         .RequireAuthorization()
+        .Produces(StatusCodes.Status401Unauthorized)
         .WithName("CurrentUser");
 
         return endpoints;
