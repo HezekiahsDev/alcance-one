@@ -80,9 +80,15 @@ Abstractions:
 - `IEmailSender` with an SMTP implementation (Mailpit locally).
 - Both are configured per environment, and their secrets never go in source control.
 
+Validation and output safety foundation (see [Input validation and output safety](#input-validation-and-output-safety)):
+- One validation mechanism for every request, returning per-field `ValidationProblem` responses that the OpenAPI document describes.
+- Strict JSON (unknown properties rejected), request size limits, ProblemDetails without internals outside Development, and security headers on the host that serves the SPA.
+- Retrofit the existing endpoints, such as login's email and password length limits.
+
 Media:
 - `MediaAsset` (tenant-owned).
 - Upload rules: allow-listed content types, sniffed rather than trusted from the client; a size limit; tenant-scoped object keys; no public listing.
+- Images are re-encoded on upload, which strips metadata such as GPS location and any hidden payload. SVG is not accepted. Downloads are sent as attachments with a safe file name and `nosniff`.
 - A quota hook (`IStorageQuota`) that reports usage. It does not enforce limits until entitlements exist.
 
 Notifications:
@@ -95,6 +101,7 @@ Docker Compose gains `minio` and `mailpit` services, and `.env.example` document
 Acceptance:
 - An upload stores the object and records a `MediaAsset` for the right tenant, and another tenant cannot read it.
 - A queued email is delivered to Mailpit, retried after a simulated failure, and marked failed after the retry limit.
+- Oversized, malformed or unknown-field requests get a 400 ValidationProblem listing each field, never a 500.
 
 ### Slice 3 — Tenant onboarding
 
@@ -146,17 +153,23 @@ Acceptance:
 - `Category`: tenant-owned, a tree with a depth limit.
 - `Product`, `ProductOption`, `ProductOptionValue`, `ProductVariant`:
   - variants are generated from option combinations, and can be edited or disabled individually
-  - each variant has a SKU (unique per tenant), an optional barcode (unique per tenant), a price, an optional cost, and a tax rate
+  - each variant has a SKU (unique per tenant), a price, an optional cost, and a tax rate
+- Barcodes: `VariantBarcode` (code and type: manufacturer, supplier, or internal), so a variant can have several. Every code is unique per tenant.
+  - **Items without a barcode** get an internal one on request: an EAN-13 from the GS1 restricted-circulation range (prefix 20–29), never issued to manufacturers, numbered by a per-tenant sequence. Label printing comes with receipt printing in Phase 2.
+  - Several codes per variant also lets the [future invoice scanning](alcance-one-plan.md#14-future-outlook-ocr-voice-input-and-barcode-less-items) match a supplier's code alongside the manufacturer's.
 - Product images through `MediaAsset`. Products are active or archived, never hard-deleted once referenced.
 - Permissions: `catalog.read` and `catalog.manage`.
 
 Acceptance:
 - Create a product with Size × Colour; it generates the variants, each priced in the tenant currency.
 - A duplicate SKU or barcode in the same tenant is refused (by both validation and a database index), but is allowed in another tenant.
+- An internal barcode generated for a variant without one passes the EAN-13 check-digit test and never collides with an existing code.
 
 ### Slice 6 — Inventory basics
 
 - `StockMovement`: an append-only ledger per store and variant, recording the reason and the user. `StockLevel` (on hand) is a projection updated in the same transaction.
+  - Each movement also records its **source** (manual, import; later receipt, sale, invoice scan, voice) and a reference to the source document.
+  - Each movement can carry a **batch/lot number and expiry date** (optional). Stock is not split by batch yet, but every movement records it from day one. Batch-level stock, first-expiry-first-out and expiry alerts come later with Supplier & Purchasing.
 - Manual adjustments with a reason (`inventory.adjust`), and a stock view per store (`inventory.read`).
 - A low-stock threshold per variant per store. Crossing it queues a notification (slice 2).
 - Stock can go negative but is flagged, not blocked. Plan decision 6 is settled for offline sales in Phase 2; admin adjustments follow the same rule.
@@ -167,17 +180,23 @@ Acceptance:
 
 ### Slice 7 — Product import and export
 
-- CSV import:
-  1. upload
-  2. validation preview, with errors per row (missing fields, duplicate SKU or barcode, unknown category or tax rate)
-  3. apply as a background job
+- CSV import, built as stages:
+  1. upload and parse
+  2. normalise and match to existing products
+  3. validation preview, with errors per row (missing fields, duplicate SKU or barcode, unknown category or tax rate)
+  4. confirm
+  5. apply as a background job
+- The source is pluggable: CSV now. Later, [invoice scanning and voice input](alcance-one-plan.md#14-future-outlook-ocr-voice-input-and-barcode-less-items) produce the same preview rows and go through the same confirm step.
+- Import limits: maximum file size, rows, columns and cell length; values are normalised and validated like any other input.
 - Applying is idempotent: SKU is the upsert key, and re-running the same file changes nothing. Imports are audited.
 - CSV export of products and variants. Bulk export is audited, with the same rules as `analytics.export`.
+- **Export cells are neutralised against formula injection:** a cell starting with `=`, `+`, `-`, `@`, tab or carriage return gets a leading `'`, so a spreadsheet never executes it.
 - A downloadable template matching the import format.
 
 Acceptance:
 - A 5,000-row file previews and imports within a few seconds of work and doesn't block requests.
 - Re-importing the same file is a no-op, and errors leave no partial rows.
+- A product named `=HYPERLINK(...)` exports as text, not as a formula.
 
 ### Slice 8 — Notification preferences and Phase 1 close-out
 
@@ -190,6 +209,42 @@ Acceptance:
 - Every endpoint has a policy. New permissions use the existing keys where they exist (`catalog.*`, `inventory.*`, `users.manage`, `tenant.settings.manage`); stores keep `stores.read`, and store edits use `tenant.settings.manage`.
 - Every sensitive action is audited: invites, role changes, deactivation, stock adjustments, imports and exports, and settings changes.
 - Each migration is reviewed for safety. Run the ADR 0005 pre-check pattern when constraints are added to tables that hold data.
+
+## Input validation and output safety
+
+Every slice applies these rules; slice 2 builds the shared pieces. Each rule is tested where it applies: boundary values, oversized input, control characters, and the CSV injection case.
+
+### Inputs
+
+- **Validate at the API boundary, before any handler runs.**
+  - Shape rules (required, length, range, format, enum membership, money precision, collection size) are declared on the request contract, so they also appear in the OpenAPI document and the generated client.
+  - Business rules stay in domain factories, and database constraints are the last line (ADR 0005).
+- **One mechanism.** Slice 2 evaluates the built-in minimal-API validation in .NET 10 against our cross-field needs, and picks it or FluentValidation once, for everything.
+- **Normalise, then validate:**
+  - trim, Unicode NFC, lower-case emails and slugs, collapse whitespace
+  - reject control characters and bidirectional-override characters in names, SKUs and codes
+- **Allow-lists, not deny-lists:** content types (sniffed), image formats, enum values, and sort fields. Client strings are never placed into queries or `ORDER BY` dynamically.
+- **Limits everywhere:** request body size, string lengths that match database columns, page-size caps, upload size, and the number of import rows, columns and cell lengths.
+- **Strict binding:**
+  - unknown JSON properties are rejected
+  - request DTOs never bind to entities, which prevents clients setting fields they shouldn't (mass assignment)
+  - IDs from clients are always re-checked for tenant ownership
+- **Errors are useful and typed.** Failures return RFC 9457 `ValidationProblem` responses with per-field errors, described in OpenAPI. Angular forms mirror the rules for the user experience and display the server's field errors.
+
+### Outputs
+
+- **Explicit response DTOs only:** never entities, password hashes, tokens or internal fields.
+- **HTML is escaped by default:**
+  - Angular templates and Razor pages encode output.
+  - `innerHTML` and `bypassSecurityTrust*` are banned except through a reviewed sanitiser.
+  - Tenant-supplied rich text (storefront content, Phase 3) is sanitised server-side with an allow-list sanitiser.
+- **Exports:** CSV/XLSX cells are neutralised against formula injection (slice 7).
+- **Files:**
+  - images are re-encoded (removing metadata and hidden payloads), and SVG is refused
+  - downloads use `Content-Disposition: attachment`, a sanitised file name, and `X-Content-Type-Options: nosniff`
+- **Errors:** outside Development, ProblemDetails never include stack traces, SQL or exception messages; they carry a correlation id instead.
+- **Logs:** structured logging only; never passwords, tokens or secrets; personal data kept to a minimum.
+- **Headers:** the host serving the SPA sends a Content Security Policy (no inline script), `nosniff`, a Referrer-Policy, and `frame-ancestors 'none'` for the admin app.
 
 ## Verification
 

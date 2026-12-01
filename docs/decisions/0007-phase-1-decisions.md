@@ -39,7 +39,14 @@ A tenant can have several stores from the start. The catalog and its prices are 
 
 ### 7. Products with option axes and variants
 
-A product defines option axes (for example Size and Colour), and each combination is a variant with its own SKU, optional barcode, price, cost and tax rate. A simple product has one default variant, so the POS, stock and order lines always refer to a variant. SKU and barcode are unique per tenant.
+A product defines option axes (for example Size and Colour), and each combination is a variant with its own SKU, price, cost and tax rate. A simple product has one default variant, so the POS, stock and order lines always refer to a variant. SKUs are unique per tenant.
+
+**Barcodes:**
+- A variant can have several barcodes (manufacturer, supplier, internal), each unique per tenant.
+- Items without a barcode get an internal EAN-13 from the GS1 restricted-circulation range (prefix 20–29).
+- Several codes per variant also lets invoice scanning match a supplier's codes later (main plan §14).
+
+**Stock movements** record their source document and an optional batch number and expiry date from the start, so batch tracking and invoice scanning can be added later without a data migration.
 
 ### 8. Provider-neutral storage and email (plan decisions 14 and 20, in part)
 
