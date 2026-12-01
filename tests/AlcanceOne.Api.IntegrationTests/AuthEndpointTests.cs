@@ -109,23 +109,17 @@ public sealed class AuthEndpointTests
             _fixture.Data.OwnerAEmail,
             _fixture.Data.Password);
 
-        var firstRefresh = await client.PostAsJsonAsync(
-            "/api/auth/refresh",
-            new RefreshRequest(login.Tokens.RefreshToken));
+        var firstRefresh = await Phase0TestHelpers.RefreshAsync(client, login.RefreshToken);
         Assert.Equal(HttpStatusCode.OK, firstRefresh.StatusCode);
 
-        var rotated = await firstRefresh.Content.ReadFromJsonAsync<TokenPair>();
-        Assert.NotNull(rotated);
-        Assert.NotEqual(login.Tokens.RefreshToken, rotated.RefreshToken);
+        var rotatedToken = Phase0TestHelpers.ReadRefreshCookie(firstRefresh);
+        Assert.False(string.IsNullOrWhiteSpace(rotatedToken));
+        Assert.NotEqual(login.RefreshToken, rotatedToken);
 
-        var reused = await client.PostAsJsonAsync(
-            "/api/auth/refresh",
-            new RefreshRequest(login.Tokens.RefreshToken));
+        var reused = await Phase0TestHelpers.RefreshAsync(client, login.RefreshToken);
         Assert.Equal(HttpStatusCode.Unauthorized, reused.StatusCode);
 
-        var revokedFamily = await client.PostAsJsonAsync(
-            "/api/auth/refresh",
-            new RefreshRequest(rotated.RefreshToken));
+        var revokedFamily = await Phase0TestHelpers.RefreshAsync(client, rotatedToken!);
         Assert.Equal(HttpStatusCode.Unauthorized, revokedFamily.StatusCode);
     }
 
@@ -156,9 +150,9 @@ public sealed class AuthEndpointTests
         var client = _fixture.CreateClient();
         var login = await Phase0TestHelpers.LoginAsync(client, _fixture.Data.OwnerAEmail, _fixture.Data.Password);
 
-        var refresh = await client.PostAsJsonAsync("/api/auth/refresh", new RefreshRequest(login.Tokens.RefreshToken));
+        var refresh = await Phase0TestHelpers.RefreshAsync(client, login.RefreshToken);
         Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
-        var tokens = await refresh.Content.ReadFromJsonAsync<TokenPair>();
+        var tokens = await refresh.Content.ReadFromJsonAsync<AccessTokenResponse>();
         Assert.NotNull(tokens);
 
         var refreshedClient = _fixture.CreateClient();
@@ -197,6 +191,65 @@ public sealed class AuthEndpointTests
     }
 
     [Fact]
+    public async Task Login_SetsRefreshTokenOnlyAsHttpOnlyStrictCookie()
+    {
+        var response = await _fixture.CreateClient().PostAsJsonAsync(
+            "/api/auth/login",
+            new LoginRequest(_fixture.Data.OwnerAEmail, _fixture.Data.Password));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        // Never in the body, so page script cannot read it.
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("refreshToken", body, StringComparison.OrdinalIgnoreCase);
+
+        var setCookie = Phase0TestHelpers.FindRefreshSetCookie(response);
+        Assert.NotNull(setCookie);
+        var attributes = setCookie.ToLowerInvariant();
+        Assert.Contains("httponly", attributes);
+        Assert.Contains("secure", attributes);
+        Assert.Contains("samesite=strict", attributes);
+        Assert.Contains("path=/api/auth", attributes);
+    }
+
+    [Fact]
+    public async Task Refresh_WithoutCookie_IsUnauthorized()
+    {
+        var response = await _fixture.CreateClient().PostAsync("/api/auth/refresh", content: null);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Logout_RevokesTheCookieTokenAndClearsTheCookie()
+    {
+        var login = await Phase0TestHelpers.LoginAsync(
+            _fixture.CreateClient(), _fixture.Data.OwnerAEmail, _fixture.Data.Password);
+        var client = Phase0TestHelpers.CreateAuthenticatedClient(_fixture, login);
+
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout");
+        request.Headers.Add("Cookie", $"{AlcanceOne.Web.Auth.RefreshTokenCookie.Name}={login.RefreshToken}");
+        var logout = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        Assert.Equal(string.Empty, Phase0TestHelpers.ReadRefreshCookie(logout));
+
+        var refresh = await Phase0TestHelpers.RefreshAsync(_fixture.CreateClient(), login.RefreshToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, refresh.StatusCode);
+    }
+
+    [Fact]
+    public async Task Api_SerializesEnumsAsNames()
+    {
+        var login = await Phase0TestHelpers.LoginAsync(
+            _fixture.CreateClient(), _fixture.Data.VendorEmail, _fixture.Data.Password);
+        var client = Phase0TestHelpers.CreateAuthenticatedClient(_fixture, login);
+
+        var json = await client.GetStringAsync("/api/auth/me");
+
+        Assert.Contains("\"scope\":\"Vendor\"", json);
+    }
+
+    [Fact]
     public async Task SuspendedTenant_UserCannotLogInOrRefresh()
     {
         var (tenantId, ownerEmail) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
@@ -205,9 +258,7 @@ public sealed class AuthEndpointTests
 
         await _fixture.UpdateTenantAsync(tenantId, tenant => tenant.SetStatus(TenantStatus.Suspended));
 
-        var refresh = await client.PostAsJsonAsync(
-            "/api/auth/refresh",
-            new RefreshRequest(login.Tokens.RefreshToken));
+        var refresh = await Phase0TestHelpers.RefreshAsync(client, login.RefreshToken);
         Assert.Equal(HttpStatusCode.Unauthorized, refresh.StatusCode);
 
         var relogin = await client.PostAsJsonAsync(
@@ -266,21 +317,17 @@ public sealed class AuthEndpointTests
             _fixture.Data.Password);
 
         var responses = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ =>
-            _fixture.CreateClient().PostAsJsonAsync(
-                "/api/auth/refresh",
-                new RefreshRequest(login.Tokens.RefreshToken))));
+            Phase0TestHelpers.RefreshAsync(_fixture.CreateClient(), login.RefreshToken)));
 
         var succeeded = responses.Where(response => response.StatusCode == HttpStatusCode.OK).ToList();
         Assert.Single(succeeded);
 
         // The losing requests count as reuse, so the whole token family is revoked,
         // including the one token that was issued.
-        var issued = await succeeded[0].Content.ReadFromJsonAsync<TokenPair>();
-        Assert.NotNull(issued);
+        var issuedToken = Phase0TestHelpers.ReadRefreshCookie(succeeded[0]);
+        Assert.False(string.IsNullOrWhiteSpace(issuedToken));
 
-        var followUp = await client.PostAsJsonAsync(
-            "/api/auth/refresh",
-            new RefreshRequest(issued.RefreshToken));
+        var followUp = await Phase0TestHelpers.RefreshAsync(client, issuedToken!);
         Assert.Equal(HttpStatusCode.Unauthorized, followUp.StatusCode);
     }
 }

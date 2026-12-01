@@ -80,8 +80,19 @@ public sealed class Phase0Fixture : IAsyncLifetime
         Data = await SeedTestDataAsync();
     }
 
+    /// <summary>
+    /// An HTTPS client (the refresh cookie is Secure) that does not keep cookies, so each
+    /// test presents exactly the refresh token it means to.
+    /// </summary>
     public HttpClient CreateClient() =>
-        (_factory ?? throw new InvalidOperationException("Fixture is not initialized.")).CreateClient();
+        (_factory ?? throw new InvalidOperationException("Fixture is not initialized."))
+            .CreateClient(ClientOptions);
+
+    private static readonly WebApplicationFactoryClientOptions ClientOptions = new()
+    {
+        BaseAddress = new Uri("https://localhost"),
+        HandleCookies = false
+    };
 
     public IServiceProvider Services =>
         (_factory ?? throw new InvalidOperationException("Fixture is not initialized.")).Services;
@@ -102,7 +113,7 @@ public sealed class Phase0Fixture : IAsyncLifetime
                 })));
 
         _derivedFactories.Add(factory);
-        return factory.CreateClient();
+        return factory.CreateClient(ClientOptions);
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using AlcanceOne.Application.Auth;
 using AlcanceOne.Application.Authorization;
 using AlcanceOne.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 
 namespace AlcanceOne.Web.Endpoints;
@@ -9,7 +10,7 @@ public static class VendorEndpoints
 {
     public static IEndpointRouteBuilder MapVendorEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/api/vendor/tenants", async (
+        endpoints.MapGet("/api/vendor/tenants", async Task<Ok<List<TenantSummary>>> (
             AppDbContext dbContext,
             CancellationToken cancellationToken) =>
         {
@@ -26,9 +27,11 @@ public static class VendorEndpoints
                     tenant.CreatedAtUtc))
                 .ToListAsync(cancellationToken);
 
-            return Results.Ok(tenants);
+            return TypedResults.Ok(tenants);
         })
         .RequireAuthorization(AuthorizationPolicies.CanManagePlatformTenants)
+        .Produces(StatusCodes.Status401Unauthorized)
+        .Produces(StatusCodes.Status403Forbidden)
         .WithTags("Vendor")
         .WithName("ListVendorTenants");
 

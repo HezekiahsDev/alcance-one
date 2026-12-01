@@ -1,5 +1,7 @@
+using System.Reflection;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json.Serialization;
 using AlcanceOne.Application.Authorization;
 using AlcanceOne.Application.Identity;
 using AlcanceOne.Application.MultiTenancy;
@@ -16,14 +18,23 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
 
 var connectionString = builder.Configuration.GetConnectionString("Default")
     ?? throw new InvalidOperationException("ConnectionStrings:Default is not configured.");
 
-var jwtKey = builder.Configuration["Jwt:Key"]
-    ?? throw new InvalidOperationException("Jwt:Key is not configured.");
+// The build-time OpenAPI generator (Microsoft.Extensions.ApiDescription.Server) runs this
+// file only up to builder.Build() to read endpoint metadata. It never serves requests or
+// touches the database, so it gets a placeholder signing key instead of a real secret.
+var isOpenApiDocumentGeneration =
+    Assembly.GetEntryAssembly()?.GetName().Name == "GetDocument.Insider";
+
+var jwtKey = isOpenApiDocumentGeneration
+    ? "openapi-document-generation-placeholder-signing-key"
+    : builder.Configuration["Jwt:Key"]
+      ?? throw new InvalidOperationException("Jwt:Key is not configured.");
 
 if (jwtKey.Length < 32 && !builder.Environment.IsDevelopment())
 {
@@ -138,7 +149,12 @@ builder.Services
         policy.Requirements.Add(new PermissionRequirement(PermissionConstants.PlatformAnalyticsRead));
     });
 
-builder.Services.AddOpenApi();
+// Enums cross the wire as their names ("Tenant", not 1), for every endpoint.
+builder.Services.ConfigureHttpJsonOptions(options =>
+    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+
+// OpenAPI 3.0 rather than 3.1: client generators support 3.0 more reliably.
+builder.Services.AddOpenApi(options => options.OpenApiVersion = OpenApiSpecVersion.OpenApi3_0);
 
 var app = builder.Build();
 
@@ -157,8 +173,12 @@ app.MapAuthEndpoints();
 app.MapTenantEndpoints();
 app.MapVendorEndpoints();
 
-using (var scope = app.Services.CreateScope())
+// The OpenAPI generator also executes this point (it only stops the host at Run), and
+// with no environment set it would migrate/seed whatever ConnectionStrings:Default points
+// at. Never touch a database while generating the document.
+if (!isOpenApiDocumentGeneration)
 {
+    using var scope = app.Services.CreateScope();
     await scope.ServiceProvider.GetRequiredService<DatabaseInitializer>().InitializeAsync();
 }
 
