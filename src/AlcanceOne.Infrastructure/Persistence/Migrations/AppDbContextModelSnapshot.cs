@@ -166,7 +166,10 @@ namespace AlcanceOne.Infrastructure.Persistence.Migrations
                     b.HasIndex("RoleId", "PermissionId")
                         .IsUnique();
 
-                    b.ToTable("RolePermissions", (string)null);
+                    b.ToTable("RolePermissions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RolePermissions_ScopeTenant", "(\"Scope\" = 1 AND \"TenantId\" IS NOT NULL) OR (\"Scope\" = 2 AND \"TenantId\" IS NULL)");
+                        });
                 });
 
             modelBuilder.Entity("AlcanceOne.Domain.MultiTenancy.Store", b =>
@@ -289,6 +292,10 @@ namespace AlcanceOne.Infrastructure.Persistence.Migrations
                     b.Property<int>("Scope")
                         .HasColumnType("integer");
 
+                    b.Property<string>("SystemRoleKey")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
                     b.Property<Guid?>("TenantId")
                         .HasColumnType("uuid");
 
@@ -300,7 +307,16 @@ namespace AlcanceOne.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId");
 
-                    b.ToTable("AspNetRoles", (string)null);
+                    b.HasIndex("TenantId", "SystemRoleKey")
+                        .IsUnique()
+                        .HasFilter("\"SystemRoleKey\" IS NOT NULL");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("TenantId", "SystemRoleKey"), false);
+
+                    b.ToTable("AspNetRoles", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AspNetRoles_ScopeTenant", "(\"Scope\" = 1 AND \"TenantId\" IS NOT NULL) OR (\"Scope\" = 2 AND \"TenantId\" IS NULL)");
+                        });
                 });
 
             modelBuilder.Entity("AlcanceOne.Infrastructure.Identity.ApplicationUser", b =>
@@ -384,6 +400,7 @@ namespace AlcanceOne.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("NormalizedEmail")
+                        .IsUnique()
                         .HasDatabaseName("EmailIndex");
 
                     b.HasIndex("NormalizedUserName")
@@ -392,7 +409,10 @@ namespace AlcanceOne.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId");
 
-                    b.ToTable("AspNetUsers", (string)null);
+                    b.ToTable("AspNetUsers", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AspNetUsers_ScopeTenant", "(\"Scope\" = 1 AND \"TenantId\" IS NOT NULL) OR (\"Scope\" = 2 AND \"TenantId\" IS NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<System.Guid>", b =>
@@ -496,6 +516,60 @@ namespace AlcanceOne.Infrastructure.Persistence.Migrations
                     b.HasKey("UserId", "LoginProvider", "Name");
 
                     b.ToTable("AspNetUserTokens", (string)null);
+                });
+
+            modelBuilder.Entity("AlcanceOne.Domain.Identity.RefreshToken", b =>
+                {
+                    b.HasOne("AlcanceOne.Infrastructure.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AlcanceOne.Domain.Identity.RolePermission", b =>
+                {
+                    b.HasOne("AlcanceOne.Domain.Identity.Permission", null)
+                        .WithMany()
+                        .HasForeignKey("PermissionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("AlcanceOne.Infrastructure.Identity.ApplicationRole", null)
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AlcanceOne.Domain.MultiTenancy.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("AlcanceOne.Domain.MultiTenancy.Store", b =>
+                {
+                    b.HasOne("AlcanceOne.Domain.MultiTenancy.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AlcanceOne.Infrastructure.Identity.ApplicationRole", b =>
+                {
+                    b.HasOne("AlcanceOne.Domain.MultiTenancy.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("AlcanceOne.Infrastructure.Identity.ApplicationUser", b =>
+                {
+                    b.HasOne("AlcanceOne.Domain.MultiTenancy.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<System.Guid>", b =>

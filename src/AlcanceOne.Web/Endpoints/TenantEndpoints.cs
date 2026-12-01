@@ -34,7 +34,7 @@ public static class TenantEndpoints
 
             return Results.Ok(stores);
         })
-        .RequireAuthorization(AuthorizationPolicies.CanManageTenantSettings)
+        .RequireAuthorization(AuthorizationPolicies.CanReadStores)
         .WithTags("Tenant")
         .WithName("ListTenantStores");
 

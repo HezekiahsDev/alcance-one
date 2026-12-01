@@ -74,12 +74,14 @@ builder.Services
     });
 
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
+builder.Services.Configure<StorefrontOptions>(builder.Configuration.GetSection(StorefrontOptions.SectionName));
 builder.Services.AddMemoryCache();
 builder.Services.AddAuthRateLimiting(builder.Configuration);
 
 builder.Services.AddScoped<ITenantContext, TenantContext>();
 builder.Services.AddScoped<ITenantResolver, TenantResolver>();
 builder.Services.AddScoped<IPermissionService, PermissionService>();
+builder.Services.AddScoped<IdentityLookup>();
 builder.Services.AddScoped<IAccessTokenService, JwtTokenService>();
 builder.Services.AddScoped<IRefreshTokenService, RefreshTokenService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
@@ -109,6 +111,11 @@ builder.Services
     {
         policy.Requirements.Add(new TenantScopeRequirement());
         policy.Requirements.Add(new PermissionRequirement(PermissionConstants.TenantSettingsManage));
+    })
+    .AddPolicy(AuthorizationPolicies.CanReadStores, policy =>
+    {
+        policy.Requirements.Add(new TenantScopeRequirement());
+        policy.Requirements.Add(new PermissionRequirement(PermissionConstants.StoresRead));
     })
     .AddPolicy(AuthorizationPolicies.CanReadAnalytics, policy =>
     {

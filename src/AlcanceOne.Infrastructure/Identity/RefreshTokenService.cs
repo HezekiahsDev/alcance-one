@@ -58,7 +58,10 @@ public sealed class RefreshTokenService : IRefreshTokenService
             throw new UnauthorizedAccessException("Invalid refresh token.");
         }
 
-        var user = await _dbContext.Users.FindAsync([token.UserId], cancellationToken)
+        // Refresh runs before any tenant is known, so read the user past the tenant filter.
+        var user = await _dbContext.Users
+            .IgnoreQueryFilters()
+            .SingleOrDefaultAsync(item => item.Id == token.UserId, cancellationToken)
             ?? throw new UnauthorizedAccessException("Invalid refresh token.");
 
         if (user.Status != UserStatus.Active)

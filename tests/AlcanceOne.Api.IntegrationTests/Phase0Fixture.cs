@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using AlcanceOne.Application.Auth;
 using AlcanceOne.Application.Authorization;
+using AlcanceOne.Application.MultiTenancy;
 using AlcanceOne.Domain.Common;
 using AlcanceOne.Domain.MultiTenancy;
 using AlcanceOne.Infrastructure.Identity;
@@ -71,10 +72,12 @@ public sealed class Phase0Fixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("Jwt__Audience", "AlcanceOne.Tests.Client");
         Environment.SetEnvironmentVariable("Database__AutoMigrate", "true");
         Environment.SetEnvironmentVariable("Seed__DemoData", "false");
+        // Overrides the Development root ("localhost") so storefront host tests use example.test.
+        Environment.SetEnvironmentVariable("Storefront__RootDomains__0", "example.test");
 
         _factory = new TestAppFactory();
         var services = _factory.Services;
-        Data = await SeedTestDataAsync(services);
+        Data = await SeedTestDataAsync();
     }
 
     public HttpClient CreateClient() =>
@@ -106,15 +109,51 @@ public sealed class Phase0Fixture : IAsyncLifetime
     /// Creates an extra active tenant-A user for tests that mutate user state
     /// (for example lockout), so shared fixture users stay usable.
     /// </summary>
-    public async Task<string> CreateTenantAUserAsync(string emailPrefix)
+    public async Task<string> CreateTenantAUserAsync(string emailPrefix, string roleName = "tenant-a.cashier")
     {
-        using var scope = Services.CreateScope();
-        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var email = $"{emailPrefix}-{Guid.NewGuid():N}@tenant-a.test";
 
-        await CreateUserAsync(userManager, email, UserScope.Tenant, Data.TenantAId, "tenant-a.cashier");
+        await CreateUserAsync(email, UserScope.Tenant, Data.TenantAId, roleName);
 
         return email;
+    }
+
+    /// <summary>
+    /// A DI scope whose tenant context is already applied, as a request or system job
+    /// would have it. Users and roles are query-filtered, so UserManager/RoleManager
+    /// only see what that context may see.
+    /// </summary>
+    public IServiceScope CreateScopeAs(TenantResolutionResult context)
+    {
+        var scope = Services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<ITenantContext>().Apply(context);
+        return scope;
+    }
+
+    /// <summary>Looks a user up by email past the tenant filter (test setup only).</summary>
+    public async Task<ApplicationUser> FindUserByEmailAsync(string email)
+    {
+        using var scope = Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var normalizedEmail = email.ToUpperInvariant();
+
+        return await dbContext.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .SingleAsync(user => user.NormalizedEmail == normalizedEmail);
+    }
+
+    /// <summary>A tenant's seeded base role id, by its stable key (test setup only).</summary>
+    public async Task<Guid> GetBaseRoleIdAsync(Guid tenantId, string systemRoleKey)
+    {
+        using var scope = Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        return await dbContext.Roles
+            .IgnoreQueryFilters()
+            .Where(role => role.TenantId == tenantId && role.SystemRoleKey == systemRoleKey)
+            .Select(role => role.Id)
+            .SingleAsync();
     }
 
     public async Task DisposeAsync()
@@ -152,7 +191,6 @@ public sealed class Phase0Fixture : IAsyncLifetime
     {
         using var scope = Services.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var identitySeeder = scope.ServiceProvider.GetRequiredService<IdentitySeeder>();
 
         var slug = $"iso-{Guid.NewGuid():N}"[..20];
@@ -162,7 +200,7 @@ public sealed class Phase0Fixture : IAsyncLifetime
 
         var roles = await identitySeeder.EnsureTenantRolesAsync(tenant.Id, slug);
         var email = $"owner@{slug}.test";
-        await CreateUserAsync(userManager, email, UserScope.Tenant, tenant.Id, roles["TenantOwner"].Name!);
+        await CreateUserAsync(email, UserScope.Tenant, tenant.Id, roles["TenantOwner"].Name!);
 
         return (tenant.Id, email);
     }
@@ -180,22 +218,18 @@ public sealed class Phase0Fixture : IAsyncLifetime
     /// <summary>Creates an active vendor-scope user with no roles, so no platform permissions.</summary>
     public async Task<string> CreateVendorUserWithoutRolesAsync()
     {
-        using var scope = Services.CreateScope();
-        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var email = $"no-perms-{Guid.NewGuid():N}@platform.test";
 
-        await CreateUserAsync(userManager, email, UserScope.Vendor, null, roleName: null);
+        await CreateUserAsync(email, UserScope.Vendor, null, roleName: null);
 
         return email;
     }
 
-    private static async Task<Phase0TestData> SeedTestDataAsync(IServiceProvider services)
+    private async Task<Phase0TestData> SeedTestDataAsync()
     {
-        using var scope = services.CreateScope();
+        using var scope = Services.CreateScope();
 
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
         var identitySeeder = scope.ServiceProvider.GetRequiredService<IdentitySeeder>();
 
         var tenantA = Tenant.Create("Tenant A", "tenant-a");
@@ -214,33 +248,27 @@ public sealed class Phase0Fixture : IAsyncLifetime
         var rolesB = await identitySeeder.EnsureTenantRolesAsync(tenantB.Id, "tenant-b");
         _ = rolesB;
 
-        var vendorRole = await roleManager.FindByNameAsync("PlatformSuperAdmin")
-            ?? throw new InvalidOperationException("Vendor role was not seeded.");
-
         var ownerEmail = "owner@tenant-a.test";
         var cashierEmail = "cashier@tenant-a.test";
         var vendorEmail = "admin@platform.test";
 
         await CreateUserAsync(
-            userManager,
             ownerEmail,
             UserScope.Tenant,
             tenantA.Id,
             rolesA["TenantOwner"].Name!);
 
         await CreateUserAsync(
-            userManager,
             cashierEmail,
             UserScope.Tenant,
             tenantA.Id,
             rolesA["Cashier"].Name!);
 
         await CreateUserAsync(
-            userManager,
             vendorEmail,
             UserScope.Vendor,
             null,
-            vendorRole.Name!);
+            "PlatformSuperAdmin");
 
         return new Phase0TestData(
             tenantA.Id,
@@ -253,13 +281,19 @@ public sealed class Phase0Fixture : IAsyncLifetime
             TestPassword);
     }
 
-    private static async Task CreateUserAsync(
-        UserManager<ApplicationUser> userManager,
+    /// <summary>
+    /// Creates a user inside their own tenant (or the vendor scope), the way system code
+    /// does, so UserManager can find the role through the user/role query filters.
+    /// </summary>
+    private async Task CreateUserAsync(
         string email,
         UserScope scope,
         Guid? tenantId,
         string? roleName)
     {
+        using var serviceScope = CreateScopeAs(TenantResolutionResult.ForSystem(scope, tenantId));
+        var userManager = serviceScope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+
         var user = new ApplicationUser
         {
             Id = Guid.NewGuid(),

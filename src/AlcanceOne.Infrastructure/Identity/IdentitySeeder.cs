@@ -1,4 +1,5 @@
 using AlcanceOne.Application.Authorization;
+using AlcanceOne.Application.MultiTenancy;
 using AlcanceOne.Domain.Common;
 using AlcanceOne.Domain.Identity;
 using AlcanceOne.Domain.MultiTenancy;
@@ -20,6 +21,7 @@ public sealed class IdentitySeeder
     private readonly AppDbContext _dbContext;
     private readonly RoleManager<ApplicationRole> _roleManager;
     private readonly UserManager<ApplicationUser> _userManager;
+    private readonly ITenantContext _tenantContext;
     private readonly IConfiguration _configuration;
     private readonly ILogger<IdentitySeeder> _logger;
 
@@ -27,12 +29,14 @@ public sealed class IdentitySeeder
         AppDbContext dbContext,
         RoleManager<ApplicationRole> roleManager,
         UserManager<ApplicationUser> userManager,
+        ITenantContext tenantContext,
         IConfiguration configuration,
         ILogger<IdentitySeeder> logger)
     {
         _dbContext = dbContext;
         _roleManager = roleManager;
         _userManager = userManager;
+        _tenantContext = tenantContext;
         _configuration = configuration;
         _logger = logger;
     }
@@ -40,6 +44,7 @@ public sealed class IdentitySeeder
     public async Task SeedAsync(CancellationToken cancellationToken = default)
     {
         await EnsureVendorRoleAsync(cancellationToken);
+        await SyncTenantBaseRolesAsync(cancellationToken);
 
         if (!_configuration.GetValue<bool>("Seed:DemoData"))
         {
@@ -90,6 +95,25 @@ public sealed class IdentitySeeder
         };
     }
 
+    /// <summary>
+    /// Brings every non-deleted tenant's base roles up to date with the current
+    /// definitions in <see cref="PermissionConstants"/>. Add-only: permissions are
+    /// granted when missing, never removed, so later per-tenant customisation survives.
+    /// </summary>
+    private async Task SyncTenantBaseRolesAsync(CancellationToken cancellationToken)
+    {
+        var tenants = await _dbContext.Tenants
+            .IgnoreQueryFilters()
+            .Where(tenant => !tenant.IsDeleted)
+            .Select(tenant => new { tenant.Id, tenant.Slug })
+            .ToListAsync(cancellationToken);
+
+        foreach (var tenant in tenants)
+        {
+            await EnsureTenantRolesAsync(tenant.Id, tenant.Slug, cancellationToken);
+        }
+    }
+
     private async Task EnsureVendorRoleAsync(CancellationToken cancellationToken)
     {
         await EnsureRoleAsync(
@@ -103,40 +127,62 @@ public sealed class IdentitySeeder
 
     private async Task<ApplicationRole> EnsureRoleAsync(
         string roleName,
-        string displayName,
+        string systemRoleKey,
         UserScope scope,
         Guid? tenantId,
         IReadOnlyCollection<string> permissionKeys,
         CancellationToken cancellationToken)
     {
-        var role = await _roleManager.FindByNameAsync(roleName);
+        // Act inside the role's own tenant (or the vendor scope) so RoleManager's lookups
+        // go through the user/role query filters rather than around them.
+        using var systemContext = _tenantContext.Use(TenantResolutionResult.ForSystem(scope, tenantId));
+
+        var role = await _roleManager.Roles.SingleOrDefaultAsync(
+            item => item.TenantId == tenantId && item.SystemRoleKey == systemRoleKey,
+            cancellationToken);
 
         if (role is null)
         {
-            role = new ApplicationRole
-            {
-                Id = Guid.NewGuid(),
-                Name = roleName,
-                DisplayName = displayName,
-                Description = $"Seeded {displayName} role.",
-                Scope = scope,
-                TenantId = tenantId
-            };
+            var existingByName = await _roleManager.FindByNameAsync(roleName);
 
-            var createResult = await _roleManager.CreateAsync(role);
-
-            if (!createResult.Succeeded)
+            if (existingByName is not null &&
+                existingByName.SystemRoleKey is null &&
+                existingByName.TenantId == tenantId &&
+                existingByName.Scope == scope)
             {
-                throw new InvalidOperationException(
-                    $"Could not create role '{roleName}': {string.Join("; ", createResult.Errors.Select(error => error.Description))}");
+                // Role seeded before SystemRoleKey existed: adopt it once by name.
+                existingByName.SystemRoleKey = systemRoleKey;
+                await ThrowIfFailedAsync(_roleManager.UpdateAsync(existingByName), roleName);
+                role = existingByName;
             }
-        }
-        else
-        {
-            role.DisplayName = displayName;
-            role.Scope = scope;
-            role.TenantId = tenantId;
-            await _roleManager.UpdateAsync(role);
+            else
+            {
+                // Names are globally unique and embed the slug at creation time, so a
+                // reused slug can collide with another tenant's role; fall back to the id.
+                // The filtered lookup above cannot see other tenants, so check globally.
+                var normalizedName = _roleManager.NormalizeKey(roleName);
+                var nameTaken = await _dbContext.Roles
+                    .IgnoreQueryFilters()
+                    .AnyAsync(item => item.NormalizedName == normalizedName, cancellationToken);
+
+                if (nameTaken && tenantId is not null)
+                {
+                    roleName = $"{tenantId.Value:N}.{roleName[(roleName.IndexOf('.') + 1)..]}";
+                }
+
+                role = new ApplicationRole
+                {
+                    Id = Guid.NewGuid(),
+                    Name = roleName,
+                    DisplayName = systemRoleKey,
+                    SystemRoleKey = systemRoleKey,
+                    Description = $"Seeded {systemRoleKey} role.",
+                    Scope = scope,
+                    TenantId = tenantId
+                };
+
+                await ThrowIfFailedAsync(_roleManager.CreateAsync(role), roleName);
+            }
         }
 
         var permissionScope = scope == UserScope.Vendor
@@ -146,6 +192,17 @@ public sealed class IdentitySeeder
         await AssignPermissionsAsync(role, permissionKeys, permissionScope, tenantId, cancellationToken);
 
         return role;
+    }
+
+    private static async Task ThrowIfFailedAsync(Task<IdentityResult> operation, string roleName)
+    {
+        var result = await operation;
+
+        if (!result.Succeeded)
+        {
+            throw new InvalidOperationException(
+                $"Could not save role '{roleName}': {string.Join("; ", result.Errors.Select(error => error.Description))}");
+        }
     }
 
     private async Task AssignPermissionsAsync(
@@ -222,13 +279,6 @@ public sealed class IdentitySeeder
         }
 
         var tenantRoles = await EnsureTenantRolesAsync(tenant.Id, tenant.Slug, cancellationToken);
-        var vendorRole = await _roleManager.FindByNameAsync(VendorRoleName);
-
-        if (vendorRole is null)
-        {
-            await EnsureVendorRoleAsync(cancellationToken);
-            vendorRole = await _roleManager.FindByNameAsync(VendorRoleName);
-        }
 
         await EnsureUserAsync(
             _configuration["Seed:Demo:OwnerEmail"] ?? "owner@demo.local",
@@ -257,7 +307,7 @@ public sealed class IdentitySeeder
             null,
             "Platform",
             "Admin",
-            vendorRole!.Name!,
+            VendorRoleName,
             cancellationToken);
     }
 
@@ -271,8 +321,26 @@ public sealed class IdentitySeeder
         string roleName,
         CancellationToken cancellationToken)
     {
+        using var systemContext = _tenantContext.Use(TenantResolutionResult.ForSystem(scope, tenantId));
+
         var normalizedEmail = email.Trim().ToLowerInvariant();
         var user = await _userManager.FindByEmailAsync(normalizedEmail);
+
+        // The lookup above only sees this tenant (or the vendor scope). Email is unique
+        // platform-wide, so fail clearly instead of on the database's unique index.
+        if (user is null)
+        {
+            var upperEmail = _userManager.NormalizeEmail(normalizedEmail);
+            var takenElsewhere = await _dbContext.Users
+                .IgnoreQueryFilters()
+                .AnyAsync(item => item.NormalizedEmail == upperEmail, cancellationToken);
+
+            if (takenElsewhere)
+            {
+                throw new InvalidOperationException(
+                    $"Demo user email '{normalizedEmail}' already belongs to a user in another scope or tenant.");
+            }
+        }
 
         if (user is null)
         {

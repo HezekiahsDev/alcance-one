@@ -151,6 +151,52 @@ public sealed class AuthEndpointTests
     }
 
     [Fact]
+    public async Task Refresh_IssuesAccessTokenWithTheUsersRoles()
+    {
+        var client = _fixture.CreateClient();
+        var login = await Phase0TestHelpers.LoginAsync(client, _fixture.Data.OwnerAEmail, _fixture.Data.Password);
+
+        var refresh = await client.PostAsJsonAsync("/api/auth/refresh", new RefreshRequest(login.Tokens.RefreshToken));
+        Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
+        var tokens = await refresh.Content.ReadFromJsonAsync<TokenPair>();
+        Assert.NotNull(tokens);
+
+        var refreshedClient = _fixture.CreateClient();
+        refreshedClient.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", tokens.AccessToken);
+        var currentUser = await refreshedClient.GetFromJsonAsync<CurrentUserResponse>("/api/auth/me");
+
+        Assert.NotNull(currentUser);
+        Assert.Contains("tenant-a.tenant-owner", currentUser.Roles);
+        Assert.Contains(PermissionConstants.TenantSettingsManage, currentUser.Permissions);
+    }
+
+    [Fact]
+    public async Task Login_IgnoresRoleLinksOutsideTheUsersTenant()
+    {
+        var email = await _fixture.CreateTenantAUserAsync("cross-link");
+        var user = await _fixture.FindUserByEmailAsync(email);
+        var tenantBOwnerRoleId = await _fixture.GetBaseRoleIdAsync(_fixture.Data.TenantBId, "TenantOwner");
+
+        // The schema alone does not stop a tenant-A user being linked to a tenant-B role.
+        using (var scope = _fixture.Services.CreateScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await dbContext.Database.ExecuteSqlAsync(
+                $"""INSERT INTO "AspNetUserRoles" ("UserId", "RoleId") VALUES ({user.Id}, {tenantBOwnerRoleId})""");
+        }
+
+        var login = await Phase0TestHelpers.LoginAsync(_fixture.CreateClient(), email, _fixture.Data.Password);
+        Assert.DoesNotContain("tenant-b.tenant-owner", login.User.Roles);
+        Assert.Contains("tenant-a.cashier", login.User.Roles);
+
+        var client = Phase0TestHelpers.CreateAuthenticatedClient(_fixture, login);
+        var currentUser = await client.GetFromJsonAsync<CurrentUserResponse>("/api/auth/me");
+        Assert.NotNull(currentUser);
+        Assert.DoesNotContain(PermissionConstants.UsersManage, currentUser.Permissions);
+    }
+
+    [Fact]
     public async Task SuspendedTenant_UserCannotLogInOrRefresh()
     {
         var (tenantId, ownerEmail) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
@@ -199,9 +245,7 @@ public sealed class AuthEndpointTests
 
         using var scope = _fixture.Services.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        var user = await userManager.FindByEmailAsync(email);
-        Assert.NotNull(user);
+        var user = await _fixture.FindUserByEmailAsync(email);
 
         var actions = await dbContext.AuditLogs
             .IgnoreQueryFilters()

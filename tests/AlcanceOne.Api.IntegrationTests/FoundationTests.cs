@@ -56,9 +56,10 @@ public sealed class FoundationTests
     public async Task Seed_CreatesExpectedTenantAndVendorRoles()
     {
         using var scope = _fixture.Services.CreateScope();
-        var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-        var roleNames = await roleManager.Roles
+        var roleNames = await dbContext.Roles
+            .IgnoreQueryFilters()
             .Select(role => role.Name)
             .ToListAsync();
 
@@ -133,15 +134,102 @@ public sealed class FoundationTests
         // as it is for a suspended-tenant request; the result must not depend on it.
         var email = await _fixture.CreateTenantAUserAsync("perm-scope");
 
+        var user = await _fixture.FindUserByEmailAsync(email);
+
         using var scope = _fixture.Services.CreateScope();
-        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var permissionService = scope.ServiceProvider.GetRequiredService<IPermissionService>();
-        var user = await userManager.FindByEmailAsync(email);
-        Assert.NotNull(user);
 
         var permissions = await permissionService.GetPermissionsAsync(user.Id);
 
         Assert.Contains(PermissionConstants.OrdersRead, permissions);
         Assert.DoesNotContain(PermissionConstants.UsersManage, permissions);
+    }
+
+    [Fact]
+    public async Task StartupSeed_RestoresMissingBasePermissionsForExistingTenants()
+    {
+        var (tenantId, _) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
+        var ownerRoleId = await _fixture.GetBaseRoleIdAsync(tenantId, "TenantOwner");
+
+        // Simulate a role created before a permission was added to its base definition.
+        using (var scope = _fixture.Services.CreateScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var removed = await dbContext.RolePermissions
+                .IgnoreQueryFilters()
+                .Where(mapping => mapping.RoleId == ownerRoleId &&
+                                  dbContext.Permissions.Any(permission =>
+                                      permission.Id == mapping.PermissionId &&
+                                      permission.Key == PermissionConstants.OrdersRead))
+                .ExecuteDeleteAsync();
+            Assert.Equal(1, removed);
+        }
+
+        await RunStartupSeedAsync();
+
+        Assert.Contains(PermissionConstants.OrdersRead, await GetRolePermissionKeysAsync(ownerRoleId));
+    }
+
+    [Fact]
+    public async Task StartupSeed_DoesNotDuplicateBaseRolesAfterSlugChange()
+    {
+        var (tenantId, _) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
+        await _fixture.UpdateTenantAsync(tenantId, tenant => tenant.ChangeSlug($"renamed-{Guid.NewGuid():N}"[..20]));
+
+        await RunStartupSeedAsync();
+
+        using var scope = _fixture.Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var roleCount = await dbContext.Roles.IgnoreQueryFilters().CountAsync(role => role.TenantId == tenantId);
+
+        Assert.Equal(3, roleCount);
+    }
+
+    [Fact]
+    public async Task StartupSeed_AdoptsBaseRolesCreatedBeforeSystemRoleKey()
+    {
+        var (tenantId, _) = await _fixture.CreateIsolatedTenantWithOwnerAsync();
+
+        using (var scope = _fixture.Services.CreateScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var cleared = await dbContext.Roles
+                .IgnoreQueryFilters()
+                .Where(role => role.TenantId == tenantId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(role => role.SystemRoleKey, (string?)null));
+            Assert.Equal(3, cleared);
+        }
+
+        await RunStartupSeedAsync();
+
+        using var verifyScope = _fixture.Services.CreateScope();
+        var verifyContext = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var keys = await verifyContext.Roles
+            .IgnoreQueryFilters()
+            .Where(role => role.TenantId == tenantId)
+            .Select(role => role.SystemRoleKey)
+            .OrderBy(key => key)
+            .ToListAsync();
+
+        Assert.Equal(["Cashier", "StoreManager", "TenantOwner"], keys);
+    }
+
+    private async Task RunStartupSeedAsync()
+    {
+        using var scope = _fixture.Services.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<IdentitySeeder>().SeedAsync();
+    }
+
+    private async Task<List<string>> GetRolePermissionKeysAsync(Guid roleId)
+    {
+        using var scope = _fixture.Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        return await dbContext.RolePermissions
+            .IgnoreQueryFilters()
+            .Where(mapping => mapping.RoleId == roleId)
+            .Join(dbContext.Permissions, mapping => mapping.PermissionId, permission => permission.Id,
+                (_, permission) => permission.Key)
+            .ToListAsync();
     }
 }

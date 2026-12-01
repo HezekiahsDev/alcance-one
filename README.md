@@ -370,6 +370,8 @@ The repository tracks `.env.example`, not `.env`.
 | `POSTGRES_PASSWORD` | `dev-password` | Local-only database password |
 | `POSTGRES_PORT` | `5432` | Host port for PostgreSQL |
 | `ConnectionStrings__Default` | local connection string | Example .NET connection string |
+| `RateLimiting__Auth__PermitLimit` / `__WindowSeconds` | `10` / `60` | Per-IP limit on login and refresh |
+| `Storefront__RootDomains__0` | `localhost` (Development), none otherwise | Domain under which `{slug}.{root}` storefront hosts resolve |
 
 Current rule: **never commit secrets**. Use `.env`, `appsettings.Local.json`, environment variables, or a secret manager for anything sensitive.
 
@@ -441,18 +443,21 @@ Phase 0 foundation is implemented and verified:
 - [x] Docker Compose PostgreSQL 17
 - [x] GitHub Actions CI (PostgreSQL service + .NET tests + Angular build)
 - [x] Root `.gitignore`, `.editorconfig`, `global.json`, `.env.example`
-- [x] Architecture plan and ADRs (0001 repo strategy, 0002 tenant/vendor boundaries, 0003 Phase 0 decisions)
+- [x] Architecture plan and ADRs (0001 repo strategy, 0002 tenant/vendor boundaries, 0003 Phase 0 decisions, 0004 auth hardening, 0005 data integrity and identity isolation)
 - [x] OpenCode `AGENTS.md`, skill, and project agent
 - [x] Phase 0 internal folder scaffold
-- [x] EF Core + Identity + Npgsql with `InitialFoundation` migration
+- [x] EF Core + Identity + Npgsql with migrations `InitialFoundation`, `AddSystemRoleKey`, `IdentityIntegrity`
 - [x] Domain entities/rules: base entities, `UserScope`, `TenantStatus`, `PermissionScope`, `SlugRules`, `Tenant`, `Store`, `Permission`, `RolePermission`, `RefreshToken`, `UserStatus`, `AuditLog`
 - [x] Application contracts: tenancy (`ITenantContext`, `ITenantResolver`), auth DTOs, identity token/audit interfaces, `PermissionConstants`, `AuthorizationPolicies`, `ClaimConstants`, `IPermissionService`
 - [x] Infrastructure: `ApplicationUser`/`ApplicationRole`, `JwtOptions`, `TenantContext`, `StaticTenantContext`, `AppDbContext` (tenant query filters, soft-delete timestamps), EF configurations, factory, `TenantResolver`, `PermissionService` (server-side DB resolution, 5-minute cache), `AuditService`, `JwtTokenService`, `RefreshTokenService` (hashed, rotated, revocable, family reuse detection), `PermissionSeeder`, `IdentitySeeder`, `DatabaseInitializer`
 - [x] Web host: JWT bearer auth, tenant resolution middleware (after auth, before authorization), default-deny fallback policy, tenant/vendor policies and handlers
-- [x] API endpoints: `/health`, `/api/auth/*` (login, me, refresh), `/api/tenant/stores`, `/api/vendor/tenants`
+- [x] API endpoints: `/health`, `/api/auth/*` (login, refresh, logout, me), `/api/tenant/stores`, `/api/vendor/tenants`
+- [x] Auth hardening ([ADR 0004](docs/decisions/0004-phase-0-auth-hardening.md)): account lockout, per-IP rate limit on login/refresh, failed-login auditing, atomic refresh-token rotation, separate `Storefront` scope
+- [x] Data integrity and identity isolation ([ADR 0005](docs/decisions/0005-phase-0-data-integrity.md)): tenant filter on users and roles with `IdentityLookup` for sign-in, foreign keys and scope check constraints, unique email, `stores.read`, configured storefront root domains
+- [x] Opt-in demo seed data (`Seed:DemoData=true` with `Seed:Demo:Password`)
 - [x] Pinned local `dotnet-ef` 10.0.15 (`.config/dotnet-tools.json`)
 - [x] Integration tests: Docker PostgreSQL fixture (dedicated DB per run) covering migration/seed, login scopes, `/api/auth/me`, refresh rotation + family revocation, tenant store isolation, cashier/vendor denial, vendor/tenant separation, storefront slug/host resolution
-- [x] .NET build and tests verified (50 tests passing)
+- [x] .NET build and tests verified (96 tests passing)
 - [x] Angular production build verified
 - [x] Docker Compose config verified
 
@@ -466,8 +471,8 @@ Remaining roadmap capabilities (not implemented yet):
 - Offline-capable POS with pending sale queue and background sync
 - Payments microservice (Payvessel, SafeHaven)
 - AI/Automation service with WhatsApp/Telegram/web bots
-- Demo seed data (opt-in via `Seed:DemoData=true`)
 - Custom tenant roles beyond seeded base roles
+- Permission cache invalidation (`IPermissionService.Invalidate`) once role/user management endpoints exist (deferred in [ADR 0005](docs/decisions/0005-phase-0-data-integrity.md))
 - Entitlements/tiers and `IEntitlementService`
 - OpenAPI client generation for Angular
 
@@ -478,6 +483,8 @@ Remaining roadmap capabilities (not implemented yet):
 - [ADR 0001 — Repository strategy](docs/decisions/0001-repo-strategy.md)
 - [ADR 0002 — Tenant and vendor boundaries](docs/decisions/0002-tenant-vendor-boundaries.md)
 - [ADR 0003 — Phase 0 foundation decisions](docs/decisions/0003-phase-0-foundation-decisions.md)
+- [ADR 0004 — Phase 0 auth hardening](docs/decisions/0004-phase-0-auth-hardening.md)
+- [ADR 0005 — Phase 0 data integrity and identity isolation](docs/decisions/0005-phase-0-data-integrity.md)
 - [CI workflow](.github/workflows/ci.yml)
 - [Environment example](.env.example)
 
