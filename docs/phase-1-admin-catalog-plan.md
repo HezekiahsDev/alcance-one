@@ -1,6 +1,6 @@
 # Phase 1 Admin & Catalog Implementation Plan
 
-> **Status: Planned.** Decisions are recorded in [ADR 0007](decisions/0007-phase-1-decisions.md). Work is delivered as the slices below, one pull request each, in order.
+> **Status: In progress.** Slice 1 is done. Decisions are recorded in [ADR 0007](decisions/0007-phase-1-decisions.md), and slice 1's in [ADR 0008](decisions/0008-browser-session-and-api-contract.md). Work is delivered as the slices below, one pull request each, in order.
 
 This document turns the Phase 1 section of [the main plan](alcance-one-plan.md) into a concrete implementation sequence. It builds on the Phase 0 foundation (ADRs 0003–0005) and the customer design in ADR 0006.
 
@@ -49,7 +49,9 @@ By the end of Phase 1:
 
 Each slice is one PR: code, tests, docs and migration together, with the same verification as Phase 0.
 
-### Slice 1 — Angular foundation and API client
+### Slice 1 — Angular foundation and API client ✅
+
+Done. The refresh token is an HttpOnly cookie; `ng-openapi-gen` 1.1 works with Angular 22; see [ADR 0008](decisions/0008-browser-session-and-api-contract.md).
 
 Backend:
 - Generate the OpenAPI document at build time (`Microsoft.Extensions.ApiDescription.Server`).

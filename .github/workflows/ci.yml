@@ -31,6 +31,14 @@ jobs:
         run: dotnet restore AlcanceOne.slnx
       - name: Build
         run: dotnet build AlcanceOne.slnx --no-restore -c Release
+      # The build regenerates the OpenAPI document (the generated Angular client's input).
+      # A diff means the API contract changed without the document being committed.
+      - name: Check OpenAPI document is committed
+        run: |
+          git diff --exit-code -- client/pos-admin/openapi || {
+            echo "::error::client/pos-admin/openapi is out of date. Build the solution and commit the regenerated document, then run 'npm run api:generate' in client/pos-admin."
+            exit 1
+          }
       - name: Test
         run: dotnet test AlcanceOne.slnx --no-build -c Release
         env:
@@ -53,5 +61,14 @@ jobs:
           cache-dependency-path: client/pos-admin/package-lock.json
       - name: Install
         run: npm ci
+      - name: Check generated API client is current
+        run: |
+          npm run api:generate
+          git diff --exit-code -- src/app/core/api/generated || {
+            echo "::error::The generated API client is out of date. Run 'npm run api:generate' in client/pos-admin and commit the result."
+            exit 1
+          }
       - name: Build
         run: npm run build
+      - name: Test
+        run: npx ng test --watch=false
