@@ -38,6 +38,9 @@ public sealed class AppDbContext : IdentityDbContext<ApplicationUser, Applicatio
         base.OnModelCreating(builder);
         builder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
 
+        // Every filter below matches only UserScope.Tenant or UserScope.Vendor.
+        // UserScope.Storefront (anonymous visitors) and UserScope.None see no rows;
+        // storefront features must opt in explicitly per entity when they are built.
         builder.Entity<Tenant>().HasQueryFilter(tenant =>
             !tenant.IsDeleted &&
             _tenantContext.Scope == UserScope.Tenant &&
@@ -62,7 +65,7 @@ public sealed class AppDbContext : IdentityDbContext<ApplicationUser, Applicatio
              log.TenantId == _tenantContext.TenantId));
 
         builder.Entity<RefreshToken>().HasQueryFilter(token =>
-            _tenantContext.Scope != UserScope.None &&
+            (_tenantContext.Scope == UserScope.Tenant || _tenantContext.Scope == UserScope.Vendor) &&
             token.UserId == _tenantContext.UserId);
     }
 

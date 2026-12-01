@@ -63,8 +63,16 @@ public sealed class PermissionService : IPermissionService
             ? PermissionScope.Vendor
             : PermissionScope.Tenant;
 
+        // Permissions belong to the user, not the request, and the result is cached per
+        // user. So bypass the request-scoped query filter (which returns nothing when the
+        // request has no scope) and constrain to the user's own scope and tenant explicitly.
+        var expectedTenantId = user.Scope == UserScope.Tenant ? user.TenantId : null;
+
         var keys = await _dbContext.RolePermissions
-            .Where(mapping => roleIds.Contains(mapping.RoleId) && mapping.Scope == expectedScope)
+            .IgnoreQueryFilters()
+            .Where(mapping => roleIds.Contains(mapping.RoleId) &&
+                              mapping.Scope == expectedScope &&
+                              mapping.TenantId == expectedTenantId)
             .Join(
                 _dbContext.Permissions,
                 mapping => mapping.PermissionId,

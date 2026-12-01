@@ -38,8 +38,9 @@ public sealed class TenantResolver : ITenantResolver
 
         var scopeValue = user.FindFirst(ClaimConstants.Scope)?.Value;
 
+        // Only staff scopes can come from a token; Storefront is never a user scope.
         if (!Enum.TryParse<UserScope>(scopeValue, ignoreCase: true, out var scope) ||
-            scope == UserScope.None)
+            scope is not (UserScope.Tenant or UserScope.Vendor))
         {
             return TenantResolutionResult.None;
         }

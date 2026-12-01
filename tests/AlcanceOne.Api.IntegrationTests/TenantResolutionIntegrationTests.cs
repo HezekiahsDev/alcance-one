@@ -42,7 +42,7 @@ public sealed class TenantResolutionIntegrationTests
             Path: "/s/tenant-a",
             IsApiRequest: false));
 
-        Assert.Equal(UserScope.Tenant, result.Scope);
+        Assert.Equal(UserScope.Storefront, result.Scope);
         Assert.Equal(_fixture.Data.TenantAId, result.TenantId);
     }
 
@@ -58,7 +58,7 @@ public sealed class TenantResolutionIntegrationTests
             Path: "/",
             IsApiRequest: false));
 
-        Assert.Equal(UserScope.Tenant, result.Scope);
+        Assert.Equal(UserScope.Storefront, result.Scope);
         Assert.Equal(_fixture.Data.TenantAId, result.TenantId);
     }
 

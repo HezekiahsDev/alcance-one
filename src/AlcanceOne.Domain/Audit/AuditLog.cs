@@ -33,9 +33,9 @@ public sealed class AuditLog : BaseEntity<Guid>
         string? entityId = null,
         string? metadata = null)
     {
-        if (scope == UserScope.None)
+        if (scope is not (UserScope.Tenant or UserScope.Vendor))
         {
-            throw new ArgumentException("Audit scope is required.", nameof(scope));
+            throw new ArgumentException("Audit scope must be Tenant or Vendor.", nameof(scope));
         }
 
         if (string.IsNullOrWhiteSpace(action))

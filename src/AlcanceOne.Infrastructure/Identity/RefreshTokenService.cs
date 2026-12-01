@@ -69,11 +69,34 @@ public sealed class RefreshTokenService : IRefreshTokenService
         var nextRawToken = GenerateToken();
         var nextToken = CreateEntity(user.Id, nextRawToken, token.FamilyId, createdByIp);
 
-        token.Revoke(nextToken.Id, now);
-        _dbContext.RefreshTokens.Add(nextToken);
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await using (var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken))
+        {
+            // Claim the token atomically. Concurrent requests presenting the same token
+            // block on the row lock; once the winner commits, PostgreSQL re-checks the
+            // WHERE clause for them and they update zero rows.
+            var claimed = await _dbContext.RefreshTokens
+                .IgnoreQueryFilters()
+                .Where(item => item.Id == token.Id && item.RevokedAtUtc == null)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(item => item.RevokedAtUtc, (DateTimeOffset?)now)
+                        .SetProperty(item => item.ReplacedByTokenId, (Guid?)nextToken.Id),
+                    cancellationToken);
 
-        return (new RefreshTokenResult(nextRawToken, nextToken.ExpiresAtUtc), user.Id);
+            if (claimed == 1)
+            {
+                _dbContext.RefreshTokens.Add(nextToken);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+
+                return (new RefreshTokenResult(nextRawToken, nextToken.ExpiresAtUtc), user.Id);
+            }
+        }
+
+        // Another request rotated this token first. That is indistinguishable from a
+        // stolen token being replayed, so treat it as reuse (ADR 0003) and revoke the family.
+        await RevokeFamilyAsync(token.FamilyId, now, cancellationToken);
+        throw new UnauthorizedAccessException("Invalid refresh token.");
     }
 
     public async Task RevokeAsync(

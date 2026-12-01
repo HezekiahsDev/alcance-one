@@ -36,6 +36,18 @@ public class TenantContextTests
         Assert.Null(result.TenantId);
     }
 
+    [Fact]
+    public void ForStorefront_IsNotTenantStaffScopeAndHasNoUser()
+    {
+        var tenantId = Guid.NewGuid();
+        var result = TenantResolutionResult.ForStorefront(tenantId);
+
+        Assert.Equal(UserScope.Storefront, result.Scope);
+        Assert.NotEqual(UserScope.Tenant, result.Scope);
+        Assert.Equal(tenantId, result.TenantId);
+        Assert.Null(result.UserId);
+    }
+
     private sealed class TestTenantContext : ITenantContext
     {
         public Guid? TenantId { get; private set; }

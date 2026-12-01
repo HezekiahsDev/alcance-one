@@ -15,6 +15,8 @@ public static class VendorEndpoints
         {
             var tenants = await dbContext.Tenants
                 .IgnoreQueryFilters()
+                // IgnoreQueryFilters also drops the soft-delete filter, so re-apply it.
+                .Where(tenant => !tenant.IsDeleted)
                 .OrderBy(tenant => tenant.Name)
                 .Select(tenant => new TenantSummary(
                     tenant.Id,

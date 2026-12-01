@@ -4,7 +4,7 @@ These are the repository ground rules. Follow them for every implementation, ref
 
 ## Current status
 
-- This repository is at **Pre-Phase 0 scaffold** stage unless the source code proves otherwise.
+- **Phase 0 foundation is implemented and tested**: PostgreSQL/EF Core persistence, Identity with JWT and rotating refresh tokens, tenant resolution and query filters, permission-based authorization, seeding, the initial migration, and the auth/tenant/vendor/health endpoints. Everything after Phase 0 is not implemented.
 - The plan in `docs/alcance-one-plan.md` describes the target system, not implemented functionality.
 - Do not claim a capability exists unless there is working code, tests, and configuration for it.
 

@@ -8,9 +8,11 @@ using AlcanceOne.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using AlcanceOne.Web.RateLimiting;
 using Npgsql;
 
 namespace AlcanceOne.Api.IntegrationTests;
@@ -32,6 +34,7 @@ public sealed class Phase0Fixture : IAsyncLifetime
     private readonly string _databaseName = $"alcance_one_tests_{Guid.NewGuid():N}";
     private string _adminConnectionString = string.Empty;
     private WebApplicationFactory<Program>? _factory;
+    private readonly List<WebApplicationFactory<Program>> _derivedFactories = [];
 
     public string ConnectionString { get; private set; } = string.Empty;
 
@@ -80,8 +83,47 @@ public sealed class Phase0Fixture : IAsyncLifetime
     public IServiceProvider Services =>
         (_factory ?? throw new InvalidOperationException("Fixture is not initialized.")).Services;
 
+    /// <summary>
+    /// Creates a client on a separate test host whose auth endpoints use the given
+    /// rate limit. The shared host uses a very high limit so the suite's many logins
+    /// are not throttled.
+    /// </summary>
+    public HttpClient CreateClientWithAuthRateLimit(int permitLimit)
+    {
+        var factory = (_factory ?? throw new InvalidOperationException("Fixture is not initialized."))
+            .WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+                services.Configure<AuthRateLimitOptions>(options =>
+                {
+                    options.PermitLimit = permitLimit;
+                    options.WindowSeconds = 300;
+                })));
+
+        _derivedFactories.Add(factory);
+        return factory.CreateClient();
+    }
+
+    /// <summary>
+    /// Creates an extra active tenant-A user for tests that mutate user state
+    /// (for example lockout), so shared fixture users stay usable.
+    /// </summary>
+    public async Task<string> CreateTenantAUserAsync(string emailPrefix)
+    {
+        using var scope = Services.CreateScope();
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var email = $"{emailPrefix}-{Guid.NewGuid():N}@tenant-a.test";
+
+        await CreateUserAsync(userManager, email, UserScope.Tenant, Data.TenantAId, "tenant-a.cashier");
+
+        return email;
+    }
+
     public async Task DisposeAsync()
     {
+        foreach (var factory in _derivedFactories)
+        {
+            factory.Dispose();
+        }
+
         if (_factory is not null)
         {
             _factory.Dispose();
@@ -100,6 +142,51 @@ public sealed class Phase0Fixture : IAsyncLifetime
             $"DROP DATABASE IF EXISTS \"{_databaseName}\"",
             connection);
         await drop.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
+    /// Creates an isolated active tenant with one owner, for tests that change
+    /// tenant state (suspend, delete) without touching the shared tenants A and B.
+    /// </summary>
+    public async Task<(Guid TenantId, string OwnerEmail)> CreateIsolatedTenantWithOwnerAsync()
+    {
+        using var scope = Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var identitySeeder = scope.ServiceProvider.GetRequiredService<IdentitySeeder>();
+
+        var slug = $"iso-{Guid.NewGuid():N}"[..20];
+        var tenant = Tenant.Create("Isolated Tenant", slug);
+        dbContext.Tenants.Add(tenant);
+        await dbContext.SaveChangesAsync();
+
+        var roles = await identitySeeder.EnsureTenantRolesAsync(tenant.Id, slug);
+        var email = $"owner@{slug}.test";
+        await CreateUserAsync(userManager, email, UserScope.Tenant, tenant.Id, roles["TenantOwner"].Name!);
+
+        return (tenant.Id, email);
+    }
+
+    /// <summary>Changes a tenant directly in the database, bypassing query filters.</summary>
+    public async Task UpdateTenantAsync(Guid tenantId, Action<Tenant> change)
+    {
+        using var scope = Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var tenant = await dbContext.Tenants.IgnoreQueryFilters().SingleAsync(item => item.Id == tenantId);
+        change(tenant);
+        await dbContext.SaveChangesAsync();
+    }
+
+    /// <summary>Creates an active vendor-scope user with no roles, so no platform permissions.</summary>
+    public async Task<string> CreateVendorUserWithoutRolesAsync()
+    {
+        using var scope = Services.CreateScope();
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var email = $"no-perms-{Guid.NewGuid():N}@platform.test";
+
+        await CreateUserAsync(userManager, email, UserScope.Vendor, null, roleName: null);
+
+        return email;
     }
 
     private static async Task<Phase0TestData> SeedTestDataAsync(IServiceProvider services)
@@ -171,7 +258,7 @@ public sealed class Phase0Fixture : IAsyncLifetime
         string email,
         UserScope scope,
         Guid? tenantId,
-        string roleName)
+        string? roleName)
     {
         var user = new ApplicationUser
         {
@@ -195,6 +282,11 @@ public sealed class Phase0Fixture : IAsyncLifetime
                 $"Could not create test user {email}: {string.Join("; ", result.Errors.Select(error => error.Description))}");
         }
 
+        if (roleName is null)
+        {
+            return;
+        }
+
         var roleResult = await userManager.AddToRoleAsync(user, roleName);
 
         if (!roleResult.Succeeded)
@@ -208,6 +300,8 @@ public sealed class Phase0Fixture : IAsyncLifetime
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Development");
+            builder.ConfigureTestServices(services =>
+                services.Configure<AuthRateLimitOptions>(options => options.PermitLimit = 10_000));
         }
     }
 }
