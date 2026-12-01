@@ -201,6 +201,7 @@ The vendor has a separate platform-console concern. Vendor users must never be t
   - UI permissions mirror server permissions for good UX, but never serve as the security boundary.
 - **Auth (staff):** ASP.NET Core Identity + JWT/cookie as appropriate; short-lived access tokens, refresh flow for SPA; device/register identity for POS.
 - **Auth (buyers):** a separate `Customer` cookie scheme on the storefront, never the staff scheme. The cookie is host-only (path-scoped on `/s/{slug}`) and bound to its tenant. Sign-in is by password, email one-time code, Google, or Apple, always at one tenant. Google/Apple go through a platform auth host with single-use, tenant-bound handoff codes, because providers do not accept wildcard callback URLs. Customer email is unique per tenant, not platform-wide. See [ADR 0006](decisions/0006-storefront-customers-and-buyer-accounts.md).
+- **Input validation & output safety:** validate and normalise every input at the API boundary (allow-lists, limits, strict binding), and encode or sanitise every output (escaped HTML, neutralised CSV cells, re-encoded images, no internals in errors). The full rules are in the [Phase 1 plan](phase-1-admin-catalog-plan.md#input-validation-and-output-safety).
 - **Auditability:** audit log for logins, permission/role changes, price changes, stock adjustments, refunds, voids, sync conflicts, storefront publishes, tenant-setting changes, AI actions/tool calls, and automation executions.
 - **Idempotency:** every offline-created sale/payment gets a client-generated UUID; API treats it as an idempotency key.
 
@@ -302,6 +303,10 @@ alcance-one/
 | StorefrontPage | Id, TenantId, Slug, Title, Blocks (JSONB), IsPublished |
 | StorefrontSetting | Id, TenantId, Domain, Slug, SeoTitle, SeoDescription, Navigation (JSONB), PublishedAt |
 | User | Id, TenantId, Email, Role, IsActive (staff and vendor users only) |
+| VariantBarcode | Id, TenantId, VariantId, Code, Type (Manufacturer/Supplier/Internal); unique per tenant |
+| GoodsReceipt | Id, TenantId, StoreId, SupplierId, SupplierInvoiceNumber, Source (Manual/Import/InvoiceScan/Voice), DocumentMediaId, Status, ReceivedAt, ReceivedByUserId |
+| GoodsReceiptLine | Id, GoodsReceiptId, VariantId, Quantity, UnitCost, BatchNumber, ExpiryDate, MatchConfidence |
+| Batch | Id, TenantId, VariantId, BatchNumber, ExpiryDate, ReceivedAt, SupplierId (Phase 4, with Supplier & Purchasing) |
 | Customer | Id, TenantId, FirstName, LastName, Email, NormalizedEmail, EmailVerifiedAt, Phone, PhoneVerifiedAt, Source, Status, IsDeleted; unique per tenant by email/phone |
 | CustomerCredential | CustomerId, TenantId, PasswordHash (nullable), SecurityStamp, AccessFailedCount, LockoutEndUtc |
 | CustomerExternalLogin | Id, TenantId, CustomerId, Provider (Google/Apple), ProviderSubject, ProviderEmail |
@@ -381,13 +386,15 @@ Detailed implementation sequence: [Phase 0 Foundation Implementation Plan](phase
 
 ### Phase 1 — Admin & Catalog MVP (2–3 weeks)
 
+Implementation sequence: [Phase 1 implementation plan](phase-1-admin-catalog-plan.md). Decisions: [ADR 0007](decisions/0007-phase-1-decisions.md).
+
 - Store/user/role management.
 - Product/category/variant CRUD, pricing, basic inventory.
 - API contracts + generated Angular client.
 - Tenant onboarding/provisioning wizard and staff invite flow.
 - Media/blob storage abstraction, image upload, and storage quota hooks.
 - Core tax/currency/timezone/locale settings and basic invoice numbering.
-- Bulk import/export foundation for products and customers.
+- Bulk import/export foundation for products. Customer import moves to Phase 2 with the `Customer` entity ([ADR 0007](decisions/0007-phase-1-decisions.md)).
 - Notification foundation: templates, preferences, delivery log, email first.
 
 **Exit criteria:** store owner can onboard a tenant, configure catalog/stock/tax settings, invite staff, upload media, import products, and receive basic system notifications.
@@ -504,6 +511,14 @@ Detailed implementation sequence: [Phase 0 Foundation Implementation Plan](phase
 23. **Public API:** should tenants/partners get API keys/webhooks in MVP or later?
 24. **Accessibility/performance:** WCAG target, POS latency budget, storefront Core Web Vitals target, and supported devices?
 25. **Vendor console:** should vendor/platform operations stay as a separate area in the Angular admin PWA for now, or become a separate application later?
+26. **OCR and voice:** which OCR/document-extraction and speech providers, on-device or cloud speech, which languages and accents first (for example Nigerian English, Pidgin, Yoruba, Hausa, Igbo, Swahili), and label-printer hardware for internal barcodes? See §14.
+
+**Resolved for Phase 1 ([ADR 0007](decisions/0007-phase-1-decisions.md)):**
+- 2: multi-store from day one, with tenant-wide prices, per-store stock, and one currency per tenant.
+- 9: base roles only.
+- 14 and 20, in part: provider-neutral S3-compatible storage and SMTP email; email is the only channel in Phase 1.
+- 15: vendor-created tenants with an owner invite; no self-serve signup yet.
+- 17: country presets (NG, GH, KE, ZA, US, GB), pre-selected from the browser, all fields editable.
 
 **Resolved:** buyer accounts and customer management. Customers are tenant-owned buyer records, with optional accounts (password, one-time code, Google, Apple), separate per tenant, and managed by staff through `customers.*` permissions. See [ADR 0006](decisions/0006-storefront-customers-and-buyer-accounts.md).
 
@@ -545,4 +560,62 @@ This section captures items that were previously implied or missing entirely. Th
 2. Do **shift/cashup, device management, receipt/printing, and offline chaos tests** in Phase 2.
 3. Do **search, fulfillment, returns, promotions, and SEO details** in Phase 3.
 4. Do **billing lifecycle, supplier/purchasing, loyalty, platform ops, public API, AI governance, DR drills, accessibility, and performance budgets** in Phase 4+.
+
+## 14. Future Outlook: OCR, Voice Input and Barcode-less Items
+
+Goal: make stock intake and checkout fast for tenants whose stock arrives in bulk on paper invoices, and whose shelves hold many items without barcodes. These features build on the hooks Phase 1 puts in place: several barcodes per variant, internal barcodes, stock movements that record a source document and batch, and an import pipeline with a preview and confirm step ([Phase 1 plan](phase-1-admin-catalog-plan.md)).
+
+### Scan supplier invoices into stock (OCR)
+
+A tenant who has just received a large delivery photographs or uploads the supplier's invoice instead of typing it in.
+
+1. **Capture:** the PWA camera or a PDF upload. The original is kept as a tenant-scoped `MediaAsset` linked to the receipt.
+2. **Extract:** the AI & Automation service reads the supplier, invoice number and date, and each line: description, quantity, unit, cost, batch/lot number and expiry date.
+3. **Match each line to a variant,** using in order:
+   - barcode
+   - the supplier's own code (`VariantBarcode` of type Supplier)
+   - mappings learned from earlier invoices from that supplier
+   - fuzzy name matching, with a confidence score
+4. **Preview,** with the same rows and confirm step as the CSV import:
+   - **Batch number missing:** the user types it in, or accepts a generated internal batch id (for example `RCV-20270115-3`).
+   - **Expiry missing:** the user is prompted when the product is marked as expiring.
+   - **Unmatched line:** the user maps it to an existing product or creates a new one; that mapping is remembered for the supplier.
+   - **Duplicate invoice:** the same supplier and invoice number is flagged before anything is applied.
+5. **Confirm:** the user confirms, which needs `inventory.adjust`. This creates a `GoodsReceipt` with stock movements (source `InvoiceScan`, the document reference, batch, expiry and unit cost) and updates costs.
+
+### Voice commands (mainly at the POS)
+
+- Push-to-talk in the POS and the stockroom. Example commands:
+  - "two Coke fifty-centilitre" adds to the cart
+  - "set Indomie chicken to forty-eight in the Ikeja store" sets a stock count
+  - "how many Peak milk tins left?" looks up stock
+- Speech becomes a structured command, which is **always shown as a confirmation card** before anything changes. Commands that change stock or prices require the same permissions as the screen equivalent.
+- **Offline:** use on-device speech recognition where the device supports it, otherwise only when online. The POS must never depend on voice to complete a sale.
+- **Accuracy:** an evaluation set covering the tenants' languages and accents, measured before release.
+
+### Items without barcodes
+
+- **Internal barcodes** from the GS1 restricted-circulation range (prefix 20–29), generated per tenant (Phase 1), with shelf and item labels printed from the POS (Phase 2, with receipt printing).
+- **Quick keys:** a visual grid with images for produce, loose items and favourites (Phase 2).
+- **Weighed items:** variable-weight barcodes from scales, with price or weight embedded in the code (Phase 2/3).
+- **Fast search** by name, recent and favourite items, and later voice (above).
+- **Later:** recognising items from the camera.
+
+### Safety rules
+
+These extend the AI governance rules in §13.2:
+- **Nothing extracted or spoken is applied automatically.** Every change goes through a preview and an explicit confirmation by a user with the right permission.
+- **Auditing:** each change records its source (scan or voice), the model and version, the confidence, and the original document or transcript.
+- **Extracted text is data, never instructions:** an invoice cannot inject commands into the AI service. The provider receives only one tenant's document, and usage has cost caps (decision 11).
+
+### Phasing
+
+| When | What |
+|---|---|
+| Phase 1 | Several barcodes per variant; internal barcodes; stock movements record a source document, batch and expiry; staged import with preview and confirm |
+| Phase 2 | Barcode-less POS: quick keys, label printing, scale barcodes |
+| Phase 4 | Goods receipts and invoice scanning, with Supplier & Purchasing and the AI & Automation service; batch-level stock, first-expiry-first-out and expiry alerts |
+| Phase 4+ | Voice commands in the POS and stockroom; recognising items from the camera |
+
+Open decision: plan decision 26 (providers, on-device or cloud speech, languages, label printers).
 
