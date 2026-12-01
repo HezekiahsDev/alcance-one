@@ -22,10 +22,12 @@ Use these terms consistently in code, documentation, UI labels, and permissions:
 | Term | Meaning | Owns / Controls |
 |---|---|---|
 | **Vendor** | The platform owner/operator of Alcance One | Platform, plans/entitlements, global settings, tenant lifecycle, platform analytics, platform support tooling |
-| **Tenant** | A business/customer account on the platform | Stores, catalog, staff, customers, orders, storefront, POS operations, admin settings, tenant analytics |
+| **Tenant** | A business account (subscriber) on the platform | Stores, catalog, staff, customers, orders, storefront, POS operations, admin settings, tenant analytics |
 | **Store** | A physical or logical location inside a tenant | Local stock, registers, shifts, store-level settings |
 | **Tenant user** | Tenant owner, manager, cashier, or permitted staff member | Only the tenant they belong to, with explicitly granted permissions |
 | **Vendor user** | Platform operator or support/admin user | Vendor/platform scope only, with explicitly granted vendor permissions |
+| **Customer (buyer)** | A person who buys from one tenant, in store, online, or via chat | Only their own profile and orders with that tenant; never staff, never a platform user |
+| **Customer account** | Optional sign-in attached to a customer record (a customer without one is a guest) | Order history and saved details at that one tenant |
 
 A tenant has three product surfaces:
 
@@ -34,6 +36,8 @@ A tenant has three product surfaces:
 3. **Admin** — tenant dashboard for catalog, inventory, staff, orders, settings, and reports.
 
 The vendor has a separate platform-console concern. Vendor users must never be treated as tenant merchants, and tenant users must never inherit vendor/platform access automatically. See [ADR 0002](decisions/0002-tenant-vendor-boundaries.md).
+
+"Customer" always means a tenant's buyer. Never call a tenant a customer in code, UI, or documents. Buyers are tenant-owned `Customer` records, never staff users. See [ADR 0006](decisions/0006-storefront-customers-and-buyer-accounts.md).
 
 ## 2. Recommended Architecture
 
@@ -149,7 +153,7 @@ The vendor has a separate platform-console concern. Vendor users must never be t
 | Tenancy & Stores | Tenant/store setup, branding, domain/slug, settings | Yes |
 | Onboarding & Provisioning | Signup wizard, store setup, staff invites, register/device setup, seed data, bulk import | Phase 1 |
 | Storefront Customization | Tenant-controlled theme, logo/colors, navigation, page content, SEO, and preview/publish tooling | Phase 2/3 |
-| Identity & Access | Users, roles, permissions, tenant-scoped delegation, device/register assignment, strict permission enforcement | Yes |
+| Identity & Access | Staff and vendor users, roles, permissions, tenant-scoped delegation, device/register assignment, strict permission enforcement (buyers are in Customers) | Yes |
 | Plans & Entitlements | Access tiers, plan limits, feature flags/gating, usage/quota checks | Phase 4 (design earlier) |
 | Billing & Subscriptions | Trials, invoices, upgrades/downgrades, overages, dunning, billing history | Phase 4 (design earlier) |
 | Support & Helpdesk | Tenant support tickets, internal ticket workflow, SLA/status tracking, customer support entry points | Phase 3/4 |
@@ -167,7 +171,7 @@ The vendor has a separate platform-console concern. Vendor users must never be t
 | Order Management | Unified in-store/online orders, statuses, fulfillment, cancellations/refunds | Phase 2 |
 | Fulfillment & Delivery | Pickup/delivery, shipping fees, pickup codes, delivery status/providers | Phase 3 |
 | Returns & Exchanges | Return authorization, partial refunds, restock rules, exchange flow | Phase 3 |
-| Customers | Customer profiles, purchase history across channels | Phase 2 |
+| Customers | Tenant-owned customer (buyer) profiles and purchase history across channels; staff management via `customers.read/manage/export`; optional buyer accounts (guest checkout, password, one-time code, Google, Apple) on a separate auth scheme ([ADR 0006](decisions/0006-storefront-customers-and-buyer-accounts.md)) | Phase 2 (records, staff management, POS); Phase 3 (buyer accounts) |
 | Loyalty & Marketing | Points, store credit, gift cards, campaigns, segments | Phase 4+ |
 | Payments | Cash/manual in core; Payvessel/SafeHaven via payments microservice, webhooks, reconciliation | Phase 2/3 |
 | Storefront | Public catalog, product pages, online checkout/order capture | Phase 2/3 |
@@ -186,7 +190,7 @@ The vendor has a separate platform-console concern. Vendor users must never be t
   - `TenantOwner` is the tenant business owner. It manages their own tenant: stores, branding/settings, users, roles/permissions, billing, in-store/online operations, and tenant-scoped analytics.
   - `StoreManager`, `Cashier`, and other staff can manage resources only within explicitly granted permissions. They may be delegated tenant-management or analytics permissions (e.g., `tenant.settings.manage`, `users.manage`, `analytics.read`, `analytics.export`) by the owner, but they cannot access other tenants.
   - `PlatformSuperAdmin` has separate vendor/platform-scoped analytics permissions (e.g., `platform.analytics.read`); tenant staff never inherit vendor/platform analytics access.
-- **Permissions:** use RBAC with granular permissions (e.g., `orders.read`, `orders.manage`, `orders.refund`, `catalog.read`, `catalog.manage`, `inventory.read`, `inventory.adjust`, `users.manage`, `roles.manage`, `tenant.settings.manage`, `storefront.customize`, `storefront.publish`, `support.manage`, `ai.configure`, `automation.manage`, `analytics.read`, `analytics.export`, `analytics.configure`, `platform.analytics.read`) so owners can delegate safely.
+- **Permissions:** use RBAC with granular permissions (e.g., `orders.read`, `orders.manage`, `orders.refund`, `catalog.read`, `catalog.manage`, `inventory.read`, `inventory.adjust`, `users.manage`, `roles.manage`, `tenant.settings.manage`, `storefront.customize`, `storefront.publish`, `support.manage`, `ai.configure`, `automation.manage`, `analytics.read`, `analytics.export`, `analytics.configure`, `customers.read`, `customers.manage`, `customers.export`, `platform.analytics.read`) so owners can delegate safely. Default customer access: read for Owner/StoreManager/Cashier, manage for Owner/StoreManager, export for Owner only.
 - **Strict access control:**
   - Authorize on the server at API/application boundaries, not only by hiding UI controls.
   - Use policy-based authorization (`CanManageOrders`, `CanAdjustInventory`, `CanManageUsers`, `CanManageTenantSettings`) plus resource/tenant checks.
@@ -195,7 +199,8 @@ The vendor has a separate platform-console concern. Vendor users must never be t
   - Platform analytics uses separate policies and never exposes raw tenant/customer PII to tenant users or other tenants.
   - Sensitive actions require explicit permissions: refunds/voids, price overrides, stock adjustments, user/role changes, storefront publish, payment settings, AI/automation configuration, any AI action that creates/modifies orders, analytics export/configuration, and vendor/platform analytics drill-down.
   - UI permissions mirror server permissions for good UX, but never serve as the security boundary.
-- **Auth:** ASP.NET Core Identity + JWT/cookie as appropriate; short-lived access tokens, refresh flow for SPA; device/register identity for POS.
+- **Auth (staff):** ASP.NET Core Identity + JWT/cookie as appropriate; short-lived access tokens, refresh flow for SPA; device/register identity for POS.
+- **Auth (buyers):** a separate `Customer` cookie scheme on the storefront, never the staff scheme. The cookie is host-only (path-scoped on `/s/{slug}`) and bound to its tenant. Sign-in is by password, email one-time code, Google, or Apple, always at one tenant. Google/Apple go through a platform auth host with single-use, tenant-bound handoff codes, because providers do not accept wildcard callback URLs. Customer email is unique per tenant, not platform-wide. See [ADR 0006](decisions/0006-storefront-customers-and-buyer-accounts.md).
 - **Auditability:** audit log for logins, permission/role changes, price changes, stock adjustments, refunds, voids, sync conflicts, storefront publishes, tenant-setting changes, AI actions/tool calls, and automation executions.
 - **Idempotency:** every offline-created sale/payment gets a client-generated UUID; API treats it as an idempotency key.
 
@@ -296,7 +301,11 @@ alcance-one/
 | StorefrontTheme | Id, TenantId, LogoUrl, PrimaryColor, SecondaryColor, Font, LayoutStyle, CustomCss(limited/sanitized) |
 | StorefrontPage | Id, TenantId, Slug, Title, Blocks (JSONB), IsPublished |
 | StorefrontSetting | Id, TenantId, Domain, Slug, SeoTitle, SeoDescription, Navigation (JSONB), PublishedAt |
-| User | Id, TenantId, Email, Role, IsActive |
+| User | Id, TenantId, Email, Role, IsActive (staff and vendor users only) |
+| Customer | Id, TenantId, FirstName, LastName, Email, NormalizedEmail, EmailVerifiedAt, Phone, PhoneVerifiedAt, Source, Status, IsDeleted; unique per tenant by email/phone |
+| CustomerCredential | CustomerId, TenantId, PasswordHash (nullable), SecurityStamp, AccessFailedCount, LockoutEndUtc |
+| CustomerExternalLogin | Id, TenantId, CustomerId, Provider (Google/Apple), ProviderSubject, ProviderEmail |
+| CustomerOneTimeCode | Id, TenantId, NormalizedTarget, Purpose, CodeHash, ExpiresAtUtc, Attempts, ConsumedAtUtc |
 | Register/Device | Id, StoreId, Name, LastSyncAt |
 | Product | Id, TenantId, Name, SKU, Description, IsActive |
 | ProductVariant | Id, ProductId, Attributes (JSONB), Price, Cost, Barcode |
@@ -391,6 +400,7 @@ Detailed implementation sequence: [Phase 0 Foundation Implementation Plan](phase
 - Register shift open/close, opening float, cash movements, and cashup summary.
 - Device provisioning, local DB encryption, device deactivation/wipe, and clock-skew handling.
 - Receipt templates with PDF/email/WhatsApp output and thermal printer hooks.
+- Customers: tenant-owned `Customer` records and `customers.*` permissions; admin customer list, detail, and edit; POS attaches or creates a customer on a sale, offline via the Dexie `customers` table ([ADR 0006](decisions/0006-storefront-customers-and-buyer-accounts.md)).
 - Offline/online network chaos tests and replay/duplicate sale tests.
 
 **Exit criteria:** cashier can complete sales and cashup offline, sync reliably when online, and the tenant can safely deactivate/recover a POS device.
@@ -400,6 +410,7 @@ Detailed implementation sequence: [Phase 0 Foundation Implementation Plan](phase
 - Razor Pages storefront by tenant slug/domain.
 - **Storefront customization tooling** in admin: logo/colors/font, navigation builder, reusable content blocks/pages, SEO settings, preview, and publish workflow.
 - Public product pages, cart, and online checkout/order capture.
+- Buyer accounts ([ADR 0006](decisions/0006-storefront-customers-and-buyer-accounts.md)): guest checkout creates or updates the customer record; optional accounts with password and email one-time code; Google and Apple sign-in via the platform auth host; order history for signed-in buyers; claiming guest orders after email verification.
 - Search: product/customer/order/storefront search, filters, ranking, and zero-result tracking.
 - Unified order management in admin: view/filter in-store and online orders, update statuses (pending, paid, processing, fulfilled, cancelled/refunded).
 - Fulfillment basics: pickup/delivery, shipping fees, pickup codes, delivery status.
@@ -409,7 +420,7 @@ Detailed implementation sequence: [Phase 0 Foundation Implementation Plan](phase
 - Payments microservice integration for Payvessel/SafeHaven: payment intents, webhook verification, refund support, and reconciliation.
 - Cash/manual payment support continues in the core app.
 
-**Exit criteria:** tenant can customize and publish their storefront; public customer can search, order, and receive status notifications; tenant can manage in-store/online orders, fulfillment, returns, and payments from the same admin workflow.
+**Exit criteria:** tenant can customize and publish their storefront; public customer can search, order (as a guest or signed in), and receive status notifications; buyer sessions can never satisfy a staff policy; tenant can manage in-store/online orders, fulfillment, returns, and payments from the same admin workflow.
 
 ### Phase 4 — Analytics, Plans, Support, Hardening & Operations (ongoing)
 
@@ -493,6 +504,8 @@ Detailed implementation sequence: [Phase 0 Foundation Implementation Plan](phase
 23. **Public API:** should tenants/partners get API keys/webhooks in MVP or later?
 24. **Accessibility/performance:** WCAG target, POS latency budget, storefront Core Web Vitals target, and supported devices?
 25. **Vendor console:** should vendor/platform operations stay as a separate area in the Angular admin PWA for now, or become a separate application later?
+
+**Resolved:** buyer accounts and customer management. Customers are tenant-owned buyer records, with optional accounts (password, one-time code, Google, Apple), separate per tenant, and managed by staff through `customers.*` permissions. See [ADR 0006](decisions/0006-storefront-customers-and-buyer-accounts.md).
 
 ## 13. Additional Gaps & Next Planning Additions
 

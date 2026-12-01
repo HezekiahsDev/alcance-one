@@ -485,6 +485,7 @@ Remaining roadmap capabilities (not implemented yet):
 - [ADR 0003 — Phase 0 foundation decisions](docs/decisions/0003-phase-0-foundation-decisions.md)
 - [ADR 0004 — Phase 0 auth hardening](docs/decisions/0004-phase-0-auth-hardening.md)
 - [ADR 0005 — Phase 0 data integrity and identity isolation](docs/decisions/0005-phase-0-data-integrity.md)
+- [ADR 0006 — Storefront customers and buyer accounts](docs/decisions/0006-storefront-customers-and-buyer-accounts.md)
 - [CI workflow](.github/workflows/ci.yml)
 - [Environment example](.env.example)
 
