@@ -331,7 +331,16 @@ npm ci
 npm start
 ```
 
-The Angular dev server runs at `http://localhost:4200`.
+The Angular dev server runs at `http://localhost:4200` and proxies `/api` to the API at `http://localhost:5172` (`proxy.conf.json`), so run the API as well. The app and API must share a site because the refresh token is an HttpOnly cookie ([ADR 0008](docs/decisions/0008-browser-session-and-api-contract.md)).
+
+The typed API client in `src/app/core/api/generated` is generated from the committed OpenAPI document. After changing an API endpoint, build the .NET solution (which regenerates `client/pos-admin/openapi/alcance-one.json`), then:
+
+```bash
+cd client/pos-admin
+npm run api:generate
+```
+
+Commit both the document and the generated client; CI fails if either is out of date.
 
 Build the PWA for production:
 
@@ -357,7 +366,7 @@ dotnet run --project src/AlcanceOne.Payments
 dotnet run --project src/AlcanceOne.AIAutomation
 ```
 
-Service ports are currently defined by the generated `launchSettings.json` files. Standardized local ports and dev proxy configuration will be added in Phase 0.
+Service ports are defined by each project's `launchSettings.json`. The core API listens on `http://localhost:5172`, which the Angular dev server proxies.
 
 ## Environment configuration
 
@@ -488,6 +497,7 @@ Remaining roadmap capabilities (not implemented yet):
 - [ADR 0005 — Phase 0 data integrity and identity isolation](docs/decisions/0005-phase-0-data-integrity.md)
 - [ADR 0006 — Storefront customers and buyer accounts](docs/decisions/0006-storefront-customers-and-buyer-accounts.md)
 - [ADR 0007 — Phase 1 decisions](docs/decisions/0007-phase-1-decisions.md)
+- [ADR 0008 — Browser session and API contract](docs/decisions/0008-browser-session-and-api-contract.md)
 - [CI workflow](.github/workflows/ci.yml)
 - [Environment example](.env.example)
 
